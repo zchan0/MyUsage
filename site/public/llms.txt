@@ -1,24 +1,23 @@
 # MyUsage
 
-> Native macOS menu bar app that tracks AI coding tool usage (Claude Code, Codex, Cursor, Antigravity) across multiple Macs via a user-chosen sync folder. No backend, MIT licensed, zero third-party dependencies, written in Swift / SwiftUI.
+> Native macOS 26+ (Tahoe) Liquid Glass menu bar app that monitors Claude Code, Codex, Cursor, Antigravity, and custom LiteLLM gateways. No backend, zero telemetry, MIT licensed, zero third-party dependencies, written in Swift 6.2 / SwiftUI.
 
 ## About
 
-MyUsage solves a problem the official tools don't: when you use Claude Code, Codex, Cursor, or Antigravity across more than one Mac, each device's official UI only shows what *it* knows. You hit a weekly limit on Friday because your laptop has been burning through tokens all morning while your desktop's "remaining" number lied to you.
-
-MyUsage runs as a small macOS menu bar app, talks to all four providers from each Mac, and writes per-device snapshots into a folder you already sync (iCloud Drive, Syncthing, Dropbox, NFS — your choice). The popover then shows the *aggregate* across every Mac sharing that folder.
+MyUsage brings AI coding tool quotas, pace runway, local session usage, and custom LiteLLM gateways into a single native macOS 26 menu bar instrument.
 
 Core design tenets:
 
-- **No MyUsage backend exists.** The sync transport is whatever you already use; the app never phones home.
-- **One menu bar, four providers.** Glance-able status without opening four apps.
-- **Actionable capacity pace.** Each rolling limit compares usage with its pace marker as reserve or deficit, then reports whether it runs out early or lasts until reset.
-- **30-day model costs and token totals.** Claude and Codex show a hoverable daily cost chart, stable per-model cost rows, and a separate Total / Input / Output / Cache summary across synced Macs.
-- **Pressure-ordered Overview.** The provider with the most actionable capacity risk is promoted while every provider stays comparable on the same reading axis.
-- **Privacy-respecting device identity.** Multi-device sync uses a salted SHA-256 of `IOPlatformUUID`; raw hardware UUID never leaves the process.
+- **Native macOS 26 Liquid Glass chrome.** Floating `NSGlassEffectView` popover with concentric corners, interactive capsule dock (with amber attention dots), or one menu bar icon per provider, plus a 4-section Liquid Glass Settings window (`General`, `Providers`, `Notifications`, `About`).
+- **Actionable capacity pace.** Rolling `5h` and `7d` limits pair utilization with a calibrated pace marker to show `reserve` or `deficit` and project `Runs out in…` or `Lasts until reset`.
+- **Hourly & 30-day local usage and cost estimation.** Claude Code, Codex, and Antigravity scan local session logs and transcripts for tokens, prompt-cache hit rates, and per-model costs — exact agent-reported costs for Claude Code, and `models.dev` API-equivalent estimates (`~` / `≥`) with a 24h local cache and bundled offline fallback for Codex and Antigravity.
+- **Opt-in statusline bridges.** Native `--claude-statusline` and `--antigravity-statusline` collectors capture allowlisted local quota snapshots (`0700` / `0600`, excluded from backup) without reading credentials or replacing existing statusline commands.
+- **Named LiteLLM gateways.** Independent HTTPS gateway instances with Keychain-stored API keys, account or per-key budget scope, and optional UTC month-to-date `model_groups` history.
+- **No backend, zero telemetry, zero third-party dependencies.** Built exclusively with first-party Apple frameworks.
 
 ## Links
 
+- [Project site](https://zchan0.github.io/MyUsage/)
 - [GitHub repository](https://github.com/zchan0/MyUsage)
 - [Latest release](https://github.com/zchan0/MyUsage/releases/latest)
 - [Install guide](https://zchan0.github.io/MyUsage/install)
@@ -28,23 +27,18 @@ Core design tenets:
 
 ## Documentation
 
-- [Multi-device sync](https://zchan0.github.io/MyUsage/docs/multi-device-sync) — How the BYO-folder aggregation works, device identity model
-- [Claude Code setup](https://zchan0.github.io/MyUsage/docs/claude) — OAuth credential discovery, plan label fetching
-- [Codex setup](https://zchan0.github.io/MyUsage/docs/codex) — Local credential reading, weekly + 5h windows
-- [Cursor setup](https://zchan0.github.io/MyUsage/docs/cursor) — SQLite probing, billing-cycle vs included quota
-- [Antigravity setup](https://zchan0.github.io/MyUsage/docs/antigravity) — Per-model quota tracking, IDE running indicator
+- [Providers, Statusline Bridges & Local Privacy](https://zchan0.github.io/MyUsage/docs/integrations) — Claude Code & Antigravity CLI statusline bridges, local cost estimation, LiteLLM gateways, and privacy boundaries
+- [Multi-device sync (archived)](https://zchan0.github.io/MyUsage/docs/multi-device-sync) — Historical design note for the pre-v0.21.0 sync folder ledger
 
 ## Blog
 
-- [Designing a 4 pt progress bar — eight iterations with Claude Code as designer-of-record](https://zchan0.github.io/MyUsage/blog/limit-bar-iteration)
-- [No backend, BYO sync folder — multi-device aggregation without a server](https://zchan0.github.io/MyUsage/blog/no-backend-sync-architecture)
+- [No backend, locally-computed cost: how MyUsage aggregates AI usage across multiple Macs](https://zchan0.github.io/MyUsage/blog/no-backend-cost-calculation)
 
 ## Quick facts
 
-- **Platform:** macOS 14+ (Sonoma)
+- **Platform:** macOS 26+ (Tahoe)
 - **License:** MIT
-- **Language:** Swift 6 / SwiftUI
-- **Dependencies:** zero third-party (built-in SQLite3, Security.framework, Foundation only)
-- **Distribution:** ad-hoc signed (no paid Apple Developer cert yet)
-- **Test suite:** 278 tests across parsing, capacity pace, ledger sync, credentials, pricing, and notifications
+- **Language:** Swift 6.2 / SwiftUI
+- **Dependencies:** zero third-party (first-party Apple frameworks only)
+- **Distribution:** ad-hoc signed `.app` bundle via GitHub Releases (with `.sha256` checksums)
 - **Latest version:** see [GitHub Releases](https://github.com/zchan0/MyUsage/releases/latest)

@@ -10,7 +10,8 @@ let package = Package(
             path: "MyUsage",
             exclude: [
                 "Resources/Info.plist",
-                "Resources/AppIcon.icns"
+                "Resources/AppIcon.icns",
+                "Resources/AppIcon.icon"
             ],
             resources: [
                 .copy("Resources/Icons"),

@@ -5,16 +5,17 @@
  * brand colours (HSB → HSL converted from `ProviderKind.brandTileColor`).
  */
 export interface Props {
-  kind: 'claude' | 'codex' | 'cursor' | 'antigravity';
+  kind: 'claude' | 'codex' | 'cursor' | 'antigravity' | 'litellm';
 }
 
 const { kind } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const labels: Record<Props['kind'], string> = {
-  claude: 'Claude',
+  claude: 'Claude Code',
   codex: 'Codex',
   cursor: 'Cursor',
   antigravity: 'Antigravity',
+  litellm: 'LiteLLM',
 };
 const tileClass = kind === 'antigravity' ? 'antigrav' : kind;
 ---

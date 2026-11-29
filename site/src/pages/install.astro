@@ -1,22 +1,23 @@
 ---
 import Layout from '../layouts/Layout.astro';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
 <Layout
-  title="Install MyUsage — macOS menu bar app"
-  description="Step-by-step install guide for MyUsage. Download from GitHub Releases, drag to /Applications, work around the Gatekeeper warning on first launch."
+  title="Install MyUsage — macOS 26 menu bar app"
+  description="Step-by-step install guide for MyUsage on macOS 26+ (Tahoe). Download from GitHub Releases, drag to /Applications, handle first-launch Gatekeeper, and connect providers."
 >
   <article class="reading">
     <span class="meta-row">§ 01 · Install</span>
     <h1>Install MyUsage.</h1>
-    <p class="post-lede">A standard macOS .app delivered through GitHub Releases. There's no installer; the install is one drag.</p>
+    <p class="post-lede">A native macOS 26+ (Tahoe) .app delivered through GitHub Releases. No installer, no background daemon — just one drag to /Applications.</p>
 
     <div class="install-steps">
       <div class="install-step">
         <div class="num"></div>
         <div>
           <h4>Download.</h4>
-          <p>Grab the latest <code>MyUsage-&lt;version&gt;.zip</code> from the <a href="https://github.com/zchan0/MyUsage/releases/latest">latest release page</a>. Each release also has a <code>.sha256</code> file you can verify against:</p>
+          <p>Grab the latest <code>MyUsage-&lt;version&gt;.zip</code> from the <a href="https://github.com/zchan0/MyUsage/releases/latest">latest release page</a>. Requires <strong>macOS 26+ (Tahoe)</strong>. Each release also includes a <code>.sha256</code> file you can verify against:</p>
           <pre><code>shasum -a 256 -c MyUsage-&lt;version&gt;.zip.sha256</code></pre>
         </div>
       </div>
@@ -25,7 +26,7 @@ import Layout from '../layouts/Layout.astro';
         <div class="num"></div>
         <div>
           <h4>Move to /Applications.</h4>
-          <p>Unzip <code>MyUsage-&lt;version&gt;.zip</code> (Finder will do this automatically when you double-click), then drag <code>MyUsage.app</code> into <code>/Applications/</code>.</p>
+          <p>Unzip <code>MyUsage-&lt;version&gt;.zip</code> (Finder does this automatically on double-click), then drag <code>MyUsage.app</code> into <code>/Applications/</code>.</p>
         </div>
       </div>
 
@@ -60,23 +61,25 @@ import Layout from '../layouts/Layout.astro';
       <div class="install-step">
         <div class="num"></div>
         <div>
-          <h4>Per-provider auth.</h4>
-          <p>Once running, click the menu bar icon for the provider Overview, then open a provider for full Detail. Availability depends on whether that provider's auth artifact is present on this Mac:</p>
+          <h4>Connect providers &amp; gateways.</h4>
+          <p>Click the menu bar icon to open the popover, then open <strong>Settings → Providers</strong> to enable, reorder, or connect each source:</p>
           <ul>
-            <li><strong>Claude Code</strong> reads <code>~/.claude/.credentials.json</code></li>
-            <li><strong>Codex</strong> reads <code>~/.codex/auth.json</code></li>
-            <li><strong>Cursor</strong> reads its local <code>state.vscdb</code> SQLite store</li>
-            <li><strong>Antigravity</strong> probes the running language server process</li>
+            <li><strong>Claude Code</strong> — opt-in statusline bridge (click <strong>Connect</strong> inline) plus local <code>~/.claude.json</code> profile cache and JSONL logs. Never touches Claude credentials.</li>
+            <li><strong>Codex</strong> — reads <code>~/.codex/auth.json</code> (or Keychain) and local JSONL session logs.</li>
+            <li><strong>Cursor</strong> — reads its local <code>state.vscdb</code> SQLite store + Connect RPC.</li>
+            <li><strong>Antigravity</strong> — probes the running local language server RPC, with optional <strong>Antigravity CLI (<code>agy</code>) statusline</strong> fallback under Settings → Providers, plus local transcripts.</li>
+            <li><strong>LiteLLM gateways</strong> — click <strong>Add Gateway…</strong> to add named HTTPS endpoints with Keychain-stored API keys.</li>
           </ul>
+          <p>See the <a href={`${base}/docs/integrations`}>providers &amp; integrations guide</a> for exact paths, permissions, and statusline details.</p>
         </div>
       </div>
 
       <div class="install-step">
         <div class="num"></div>
         <div>
-          <h4>Optional — multi-device sync.</h4>
-          <p>Open <strong>Settings → General</strong>, click <strong>Choose…</strong> next to "Sync folder", and pick a folder that's already syncing across your Macs (iCloud Drive's <code>Mobile Documents</code> folder works out of the box). Repeat the same selection on every Mac. Each Mac then aggregates monthly cost, the rolling model-cost chart, and 30-day token totals from the shared ledger.</p>
-          <p>Full design — including the device-ID derivation and how to forget retired peers — is in the <a href={`${import.meta.env.BASE_URL.replace(/\/$/, '')}/docs/multi-device-sync`}>multi-device sync doc</a>.</p>
+          <h4>Optional — menu bar layout &amp; limit alerts.</h4>
+          <p>Open <strong>Settings → General</strong> to switch between a <strong>Merged</strong> menu bar icon (single icon + capsule dock) and <strong>One per provider</strong>, choose a tracked provider, or enable Launch at Login.</p>
+          <p>Open <strong>Settings → Notifications</strong> to tune warn and critical thresholds (default 80% / 95%) using the live 3-zone preview bar.</p>
         </div>
       </div>
     </div>

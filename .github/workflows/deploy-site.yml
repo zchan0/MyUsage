@@ -80,6 +80,7 @@ jobs:
               "urlList": [
                 "https://zchan0.github.io/MyUsage/",
                 "https://zchan0.github.io/MyUsage/install",
+                "https://zchan0.github.io/MyUsage/docs/integrations",
                 "https://zchan0.github.io/MyUsage/docs/multi-device-sync",
                 "https://zchan0.github.io/MyUsage/sitemap-index.xml"
               ]

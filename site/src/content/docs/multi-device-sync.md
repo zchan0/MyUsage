@@ -1,8 +1,10 @@
 ---
-title: Multi-device sync
-description: How MyUsage aggregates AI usage across multiple Macs through a user-chosen sync folder, with no MyUsage backend. Device identity, conflict handling, and forgetting peers.
-order: 1
+title: Multi-device sync (archived)
+description: Archival design note on how earlier MyUsage releases (prior to v0.21.0) aggregated AI usage across multiple Macs through a user-chosen sync folder.
+order: 2
 ---
+
+> **Archived in v0.21.0:** Cross-device folder sync and the `Devices` tab were retired in v0.21.0 in favor of single-pass local session log scans, opt-in statusline bridges, and LiteLLM gateways. See the current [Providers, Statusline Bridges & Local Privacy](/MyUsage/docs/integrations) guide for v0.22.0+.
 
 The reason MyUsage exists in the first place is that the official UIs for Claude Code, Codex, Cursor, and Antigravity each only know about the device they're running on. If you use AI coding tools across two or three Macs (work laptop, personal desktop, and a backup machine, say), each one's "X% of your weekly limit remaining" is **wrong by some amount you can't see**. You hit a weekly cap on Friday afternoon because your laptop has been burning through tokens all morning while your desktop was telling you everything's fine.
 

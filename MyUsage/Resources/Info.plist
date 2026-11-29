@@ -6,6 +6,8 @@
 	<string>MyUsage</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.zchan0.MyUsage</string>
 	<key>CFBundleName</key>

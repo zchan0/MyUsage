@@ -1,26 +1,42 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import ProviderTile from '../components/ProviderTile.astro';
-import SyncDiagram from '../components/SyncDiagram.astro';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
 <Layout
-  title="MyUsage — One menu bar for every AI coding tool, across every Mac"
-  description="Native macOS menu bar app for Claude Code, Codex, Cursor, and Antigravity: actionable capacity pace, model costs, token usage, and multi-Mac aggregation."
+  title="MyUsage — One menu bar instrument for every AI coding tool"
+  description="Native macOS 26 Liquid Glass menu bar app for Claude Code, Codex, Cursor, Antigravity, and LiteLLM gateways: quota runway, local model costs, token efficiency, and opt-in statusline bridges."
 >
 
   <!-- HERO ----------------------------------------------------- -->
   <section class="hero">
     <div class="hero-text">
-      <span class="eyebrow">Menu bar · Native macOS · MIT</span>
-      <h1>One menu bar for every <span class="accent">AI coding tool</span>, across every Mac.</h1>
+      <div class="hero-identity">
+        <picture>
+          <source
+            media="(prefers-color-scheme: dark)"
+            srcset={`${base}/icons/app-icon-dark-256.png 1x, ${base}/icons/app-icon-dark-512.png 2x`}
+          />
+          <img
+            class="hero-app-icon"
+            src={`${base}/icons/app-icon-256.png`}
+            srcset={`${base}/icons/app-icon-256.png 1x, ${base}/icons/app-icon-512.png 2x`}
+            alt="MyUsage app icon showing an AI coding quota gauge"
+            width="60"
+            height="60"
+            loading="eager"
+          />
+        </picture>
+        <span class="eyebrow">Menu bar · macOS 26 Liquid Glass · MIT</span>
+      </div>
+      <h1>One menu bar for every <span class="accent">AI coding tool</span>.</h1>
       <p class="lede">
-        MyUsage talks to Claude Code, Codex, Cursor, and Antigravity, and
-        turns limits, pace, model costs, and tokens into one readable
-        popover — aggregated across every Mac you own through a folder you
-        already sync.
+        MyUsage monitors Claude Code, Codex, Cursor, Antigravity, and custom
+        LiteLLM gateways in a native macOS 26 Liquid Glass popover — turning
+        rolling quotas, pace pressure, and local session logs into clear runway
+        and model costs.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/zchan0/MyUsage/releases/latest">
@@ -31,10 +47,10 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
         </a>
       </div>
       <div class="hero-meta">
-        <span>macOS 14+</span>
-        <span>~8 MB binary</span>
+        <span>macOS 26+ (Tahoe)</span>
+        <span>Swift 6.2</span>
         <span>0 dependencies</span>
-        <span>278 tests</span>
+        <span>No backend</span>
       </div>
     </div>
 
@@ -42,7 +58,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       <img
         class="native-shot hero-shot"
         src={`${base}/screenshots/overview.png`}
-        alt="MyUsage Overview showing four providers ordered by capacity pressure"
+        alt="Earlier MyUsage release showing four providers with pace markers and capacity pressure"
         width="348"
         height="466"
         loading="eager"
@@ -53,44 +69,44 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <!-- WHY ------------------------------------------------------ -->
   <section class="section">
     <span class="eyebrow section-eyebrow">Why MyUsage</span>
-    <h2 class="section-title">The provider UIs each show only what their device knows.</h2>
+    <h2 class="section-title">Every AI coding tool hides its quota and spend behind a different surface.</h2>
     <div class="section-prose">
-      <p>If you use Claude Code, Codex, Cursor, or Antigravity — and especially if you use them across <strong>more than one Mac</strong> — the official UIs only show what's happening on the device you're sitting at. You hit a weekly limit on Friday afternoon because your laptop has been chewing through tokens all morning while your desktop's "remaining" number lied to you.</p>
-      <p>That's the gap MyUsage fills. Each Mac runs the app, talks to the providers it has credentials for, and writes a tiny JSONL snapshot into a folder you already sync. The popover then shows the <em>aggregate</em> across every Mac sharing that folder. No MyUsage backend exists; the sync transport is whatever you already use.</p>
+      <p>If you jump between <strong>Claude Code, Codex, Cursor, Antigravity, and self-hosted LiteLLM gateways</strong> during a workday, each tool exposes its limits differently — a statusline payload here, an OAuth window there, a local SQLite database or language server RPC somewhere else — and most never tell you whether your current burn rate will survive the week.</p>
+      <p>MyUsage pulls all five sources into one calm macOS 26 Liquid Glass surface. Each rolling window gets a calibrated <em>pace marker</em> and projected runway, while local session logs turn into hourly and 30-day token, cache-hit, and cost charts — entirely on your Mac, with zero telemetry and zero third-party dependencies.</p>
     </div>
   </section>
 
   <!-- PRODUCT TOUR -------------------------------------------- -->
   <section class="section">
-    <span class="eyebrow section-eyebrow">The actual app</span>
-    <h2 class="section-title">Overview for the decision. Detail for the evidence.</h2>
+    <span class="eyebrow section-eyebrow">Interface &amp; evidence</span>
+    <h2 class="section-title">Quota pressure at a glance. Local evidence on hover.</h2>
     <div class="product-shots">
       <figure class="product-shot">
         <img
           class="native-shot"
           src={`${base}/screenshots/overview.png`}
-          alt="Pressure-ordered provider Overview"
+          alt="Earlier MyUsage release showing provider limits and pace markers"
           width="348"
           height="466"
           loading="lazy"
         />
         <figcaption>
-          <strong>Pressure-ordered Overview</strong>
-          <span>One provider needs attention; healthy providers stay comparable without competing for focus.</span>
+          <strong>Calibrated pace &amp; runway</strong>
+          <span>Earlier release capture showing how pace ticks translate raw percentages into reserve, deficit, and projected exhaustion. Current macOS 26 releases open straight into a Liquid Glass capsule dock.</span>
         </figcaption>
       </figure>
       <figure class="product-shot detail">
         <img
           class="native-shot"
           src={`${base}/screenshots/codex-detail.png`}
-          alt="Codex Detail with capacity, reset credits, model costs, and token totals"
+          alt="Earlier MyUsage release showing Codex rolling limits, reset credits, and 30-day model costs"
           width="348"
           height="670"
           loading="lazy"
         />
         <figcaption>
-          <strong>Evidence-rich Detail</strong>
-          <span>Capacity outcome, reset credits, 30-day model costs, and token totals keep their own clear scopes.</span>
+          <strong>Evidence-rich local telemetry</strong>
+          <span>Rolling limits, reset credits, hourly &amp; 30-day model usage, cache hit rates, and per-model cost breakdowns stay clearly separated by scope.</span>
         </figcaption>
       </figure>
     </div>
@@ -99,55 +115,55 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <!-- FEATURES ------------------------------------------------- -->
   <section class="section">
     <span class="eyebrow section-eyebrow">What you get</span>
-    <h2 class="section-title">A small surface that answers the next question.</h2>
+    <h2 class="section-title">A precision macOS 26 instrument that answers the next question.</h2>
 
     <div class="features">
       <div class="feature-card">
         <div class="feature-card-head">
+          <h3>Native macOS 26 Liquid Glass</h3>
+          <p>Built on <code>NSGlassEffectView</code> with concentric corners, translucent inner data sheets, an interactive capsule dock with amber attention dots, and a 4-section Liquid Glass Settings window.</p>
+        </div>
+        <p class="feature-card-note">merged capsule dock or one icon per provider · keyboard shortcuts 1–4</p>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-card-head">
           <h3>Actionable capacity pace</h3>
-          <p>The fill and pace marker become a familiar <code>reserve</code> or <code>deficit</code>. Once enough data exists, MyUsage adds the outcome: <code>Runs out in…</code> or <code>Lasts until reset</code>.</p>
+          <p>Each rolling window pairs utilization with a pace tick to compute <code>reserve</code> or <code>deficit</code>, then surfaces a direct outcome: <code>Runs out in…</code> or <code>Lasts until reset</code>.</p>
         </div>
-        <p class="feature-card-note">early-window fallback · shared Detail / Overview risk signal</p>
+        <p class="feature-card-note">5h &amp; 7d windows · early-window fallback · reset-credit inventory</p>
       </div>
 
       <div class="feature-card">
         <div class="feature-card-head">
-          <h3>Model costs you can inspect</h3>
-          <p>Claude and Codex get a 30-day stacked chart and stable model-cost rows. Hover any day to replace the header with its total and the same rows with daily model costs — no remapping, no layout jump.</p>
+          <h3>Hourly &amp; 30-day local costs</h3>
+          <p>Switch between today's hourly activity and 30-day trends in Claude Code, Codex, and Antigravity. Hover any bar for tokens, cache hit rates, and per-model costs — exact for Claude, API-equivalent estimates (<code>~</code> / <code>≥</code>) via <code>models.dev</code> for Codex and Antigravity.</p>
         </div>
-        <p class="feature-card-note">rolling 30 days by default · daily total + model costs on hover</p>
+        <p class="feature-card-note">24h cached pricing catalog · bundled offline fallback · long-context tiers</p>
       </div>
 
       <div class="feature-card">
         <div class="feature-card-head">
-          <h3>Token usage, kept honest</h3>
-          <p>Total / Input / Output / Cache stay in their own 30-day section instead of being squeezed into a chart tooltip. The totals include every ledger account and synced Mac.</p>
+          <h3>Opt-in statusline bridges</h3>
+          <p>Connect Claude Code (<code>--claude-statusline</code>) or Antigravity CLI (<code>--antigravity-statusline</code>) inline in Settings → Providers. Captures private local <code>0600</code> snapshots while preserving your existing statusline command.</p>
         </div>
-        <p class="feature-card-note">ledger wire v3 · v1/v2 compatible · all accounts</p>
+        <p class="feature-card-note">zero credential access · preserves stdout/stderr · atomic per-session files</p>
       </div>
 
       <div class="feature-card">
         <div class="feature-card-head">
-          <h3>Multi-device aggregation</h3>
-          <p>Each Mac publishes its daily cost, model, and token ledger under <code>&lt;sync-folder&gt;/devices/&lt;id&gt;/</code>. Use iCloud, Syncthing, Dropbox, or NAS; MyUsage has no backend.</p>
+          <h3>Named LiteLLM gateways</h3>
+          <p>Monitor multiple independent LiteLLM gateway instances alongside built-in tools. Keys live only in macOS Keychain, supporting account or single-key scope and UTC month-to-date <code>model_groups</code> history.</p>
         </div>
-        <p class="feature-card-note">BYO sync folder · per-device ownership · no credentials synced</p>
+        <p class="feature-card-note">read-only usage APIs · HTTPS enforced · explicit Keychain authorization</p>
       </div>
 
       <div class="feature-card">
         <div class="feature-card-head">
-          <h3>Codex reset-credit inventory</h3>
-          <p>The compact summary shows the authoritative available count and nearest expiry. Expand it only when you need every reported rate-limit reset credit and expiry.</p>
+          <h3>Dedicated limit notifications</h3>
+          <p>Native macOS notifications fire when any valid tracked limit crosses your warn / crit threshold (default 80% / 95%), tuned visually with a live 3-zone preview bar in Settings → Notifications.</p>
         </div>
-        <p class="feature-card-note">malformed or contradictory responses are never guessed</p>
-      </div>
-
-      <div class="feature-card">
-        <div class="feature-card-head">
-          <h3>Limit-pressure notifications</h3>
-          <p>Native macOS notifications fire when a tracked limit crosses your warn / crit threshold. The state machine is idempotent, so unchanged usage never double-fires.</p>
-        </div>
-        <p class="feature-card-note">tunable thresholds · resets on window rollover</p>
+        <p class="feature-card-note">idempotent across refreshes · automatic reset on window rollover</p>
       </div>
     </div>
   </section>
@@ -155,7 +171,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <!-- PROVIDERS ------------------------------------------------ -->
   <section class="section">
     <span class="eyebrow section-eyebrow">Providers</span>
-    <h2 class="section-title">One reading model, four very different data sources.</h2>
+    <h2 class="section-title">One reading model, five distinct data sources.</h2>
     <table class="providers">
       <thead>
         <tr>
@@ -167,23 +183,28 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       <tbody>
         <tr>
           <td class="name"><ProviderTile kind="claude" />Claude Code</td>
-          <td class="source">OAuth API<br /><code>~/.claude/.credentials.json</code></td>
-          <td class="feats">5 h + weekly capacity · reserve/deficit outcome · per-bucket caps · 30-day model costs + tokens · monthly cost</td>
+          <td class="source">Opt-in statusline snapshot<br /><code>~/.claude.json</code> + local JSONL</td>
+          <td class="feats">Rolling <code>5h</code> / <code>7d</code> limits, pace runway, reset credits · hourly &amp; 30-day tokens, cache hit rate, and agent-reported model costs</td>
         </tr>
         <tr>
           <td class="name"><ProviderTile kind="codex" />Codex</td>
-          <td class="source">OAuth API<br /><code>~/.codex/auth.json</code></td>
-          <td class="feats">5 h + weekly capacity · reserve/deficit outcome · reset credits · 30-day model costs + tokens · monthly cost</td>
+          <td class="source">OAuth API<br /><code>~/.codex/auth.json</code> + local JSONL</td>
+          <td class="feats">Rolling <code>5h</code> / <code>7d</code> limits, pace runway, reset credits · hourly &amp; 30-day tokens, cache hit rate, and <code>~</code> API-equivalent model costs</td>
         </tr>
         <tr>
           <td class="name"><ProviderTile kind="cursor" />Cursor</td>
           <td class="source">Local SQLite + Connect RPC<br /><code>state.vscdb</code></td>
-          <td class="feats">Included quota + on-demand budget bars · billing-cycle countdown</td>
+          <td class="feats">Included quota + on-demand spend bars · billing-cycle total and reset countdown</td>
         </tr>
         <tr>
           <td class="name"><ProviderTile kind="antigravity" />Antigravity</td>
-          <td class="source">Local language server probe</td>
-          <td class="feats">Per-model quota bars · IDE running indicator</td>
+          <td class="source">Local language server RPC<br />opt-in <code>agy</code> statusline + transcripts</td>
+          <td class="feats">Grouped <code>5h</code> / <code>7d</code> or legacy per-model quotas · hourly &amp; 30-day tokens, cache hit rate, and <code>~</code> API-equivalent model costs</td>
+        </tr>
+        <tr>
+          <td class="name"><ProviderTile kind="litellm" />LiteLLM gateway</td>
+          <td class="source">Configured HTTPS host<br />Keychain API key (read-only APIs)</td>
+          <td class="feats">Account or key budget &amp; spend · optional UTC month-to-date cost, <code>model_groups</code> alias breakdown, and token history</td>
         </tr>
       </tbody>
     </table>
@@ -191,30 +212,45 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
   <!-- ARCHITECTURE -------------------------------------------- -->
   <section class="section">
-    <span class="eyebrow section-eyebrow">Architecture</span>
-    <h2 class="section-title">A folder you already sync.</h2>
+    <span class="eyebrow section-eyebrow">Local-first architecture</span>
+    <h2 class="section-title">No backend. Private local collectors. Zero telemetry.</h2>
     <div class="section-prose">
-      <p>The "no backend" claim is load-bearing — there is genuinely no MyUsage-operated server anywhere. Each Mac writes a per-device snapshot into a folder you already sync (iCloud, Syncthing, Dropbox, NFS, anything). The popover reads every other device's folder and totals them.</p>
+      <p>MyUsage has no cloud service, no user account, and no analytics SDK. Everything stays on your Mac and talks only to the provider or gateway endpoints you already use.</p>
     </div>
-    <SyncDiagram />
+
+    <div class="arch-grid">
+      <div class="arch-card">
+        <h3>Private statusline snapshots</h3>
+        <p>Opt-in wrappers for Claude Code and Antigravity CLI pipe stdin into MyUsage's native collector and write allowlisted fields to <code>0700</code>/<code>0600</code> local files excluded from system backup.</p>
+      </div>
+      <div class="arch-card">
+        <h3>Single-pass log analytics</h3>
+        <p>Local JSONL and transcript parsers compute hourly and 30-day token buckets, prompt-cache hit rates, and model costs — backed by a 24h cached <code>models.dev</code> catalog with a bundled offline fallback.</p>
+      </div>
+      <div class="arch-card">
+        <h3>Keychain-isolated gateways</h3>
+        <p>LiteLLM API keys live strictly in macOS Keychain. Background refreshes never prompt; denied access preserves your saved key and asks for explicit authorization only when you trigger a check.</p>
+      </div>
+    </div>
+
     <div class="section-prose">
-      <p>The device ID is a salted SHA-256 of <code>IOPlatformUUID</code>, reshaped to RFC 4122 UUIDv4 form, cached in <code>UserDefaults</code>. Reinstalling MyUsage on a Mac re-derives the same ID. Read the <a href={`${import.meta.env.BASE_URL.replace(/\/$/, '')}/docs/multi-device-sync`}>multi-device sync deep dive</a> for the full design and edge cases.</p>
+      <p>Read the <a href={`${base}/docs/integrations`}>providers, statusline bridges, and privacy guide</a> for exact file paths, permissions, and data boundaries.</p>
     </div>
   </section>
 
   <!-- INSTALL SUMMARY ----------------------------------------- -->
   <section class="section">
     <span class="eyebrow section-eyebrow">Install</span>
-    <h2 class="section-title">Three drags, then it's running.</h2>
+    <h2 class="section-title">Three steps, then it's in your menu bar.</h2>
     <div class="section-prose">
       <ol>
-        <li>Download the latest <code>MyUsage-&lt;version&gt;.zip</code> from <a href="https://github.com/zchan0/MyUsage/releases/latest">GitHub Releases</a>, unzip.</li>
-        <li>Drag <code>MyUsage.app</code> to <code>/Applications/</code>.</li>
-        <li>First launch: right-click → <strong>Open</strong> (Gatekeeper will prompt once, then remember).</li>
+        <li>Download the latest <code>MyUsage-&lt;version&gt;.zip</code> from <a href="https://github.com/zchan0/MyUsage/releases/latest">GitHub Releases</a> and unzip it.</li>
+        <li>Drag <code>MyUsage.app</code> into <code>/Applications/</code> (requires macOS 26+ Tahoe).</li>
+        <li>First launch: right-click → <strong>Open</strong> (Gatekeeper prompts once, then remembers).</li>
       </ol>
       <div class="callout">
         <div>
-          <strong>Why the Gatekeeper warning?</strong> MyUsage is ad-hoc signed (no paid Apple Developer certificate). The binary is the same one published in GitHub Releases — verify with the attached <code>.sha256</code>. See the <a href={`${import.meta.env.BASE_URL.replace(/\/$/, '')}/install`}>full install guide</a> if Gatekeeper blocks you.
+          <strong>Why the Gatekeeper warning?</strong> MyUsage is ad-hoc signed (no paid Apple Developer certificate). The binary matches the published GitHub Release — verify with the attached <code>.sha256</code>. See the <a href={`${base}/install`}>full install guide</a> if Gatekeeper blocks launch.
         </div>
       </div>
     </div>
@@ -223,10 +259,10 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <!-- BACKGROUND ---------------------------------------------- -->
   <section class="section">
     <span class="eyebrow section-eyebrow">Project background</span>
-    <h2 class="section-title">Built for this exact problem, by someone who has it.</h2>
+    <h2 class="section-title">Built purely on Apple frameworks, with zero third-party packages.</h2>
     <div class="section-prose">
-      <p>MyUsage is open source under MIT, written entirely in Swift 6 / SwiftUI. The codebase ships 278 tests covering parsing, pace calculations, sync, cost attribution, credentials, and notifications. The whole binary is under 8 MB because there are zero third-party dependencies — everything runs on first-party Apple frameworks.</p>
-      <p>The development story (multi-device sync architecture, locally-computed cost pipeline) lives in the <a href={`${import.meta.env.BASE_URL.replace(/\/$/, '')}/blog`}>blog</a>. Release history in the <a href="https://github.com/zchan0/MyUsage/blob/main/CHANGELOG.md">CHANGELOG</a>.</p>
+      <p>MyUsage is open source under MIT, written in Swift 6.2 and SwiftUI for macOS 26+. There are zero third-party packages — no Electron, no Sparkle, no telemetry SDK — just first-party Apple frameworks and deterministic tests covering parsing, pace runway, statusline bridges, gateway adapters, pricing, and notifications.</p>
+      <p>Explore the <a href={`${base}/docs/integrations`}>integration docs</a>, read engineering notes in the <a href={`${base}/blog`}>blog</a>, or browse full release notes in <a href="https://github.com/zchan0/MyUsage/blob/main/CHANGELOG.md">CHANGELOG</a>.</p>
     </div>
   </section>
 

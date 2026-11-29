@@ -30,6 +30,7 @@
   --tile-codex: hsl(220 3% 29%);
   --tile-cursor: hsl(0 0% 12%);
   --tile-antigrav: hsl(257 39% 54%);
+  --tile-litellm: hsl(174 52% 38%);
 
   /* Type — Geist for everything; system mono for data */
   --font-body: "Geist Variable", -apple-system, "SF Pro Text", system-ui, sans-serif;
@@ -230,11 +231,15 @@ th {
   color: var(--ink);
 }
 .brand:hover { text-decoration: none; }
+.brand picture,
+.hero-identity picture {
+  display: contents;
+}
 .brand-mark-img {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
   display: block;
+  filter: drop-shadow(0 1px 2px hsl(220 20% 8% / 0.22));
 }
 .brand-name {
   font-family: var(--font-display);
@@ -365,6 +370,7 @@ main { display: block; }
 .tile.codex    { background: var(--tile-codex); }
 .tile.cursor   { background: var(--tile-cursor); }
 .tile.antigrav { background: var(--tile-antigrav); }
+.tile.litellm  { background: var(--tile-litellm); }
 .tile img { width: 16px; height: 16px; display: block; }
 
 .pcard-name { font-weight: 700; font-size: 13px; color: var(--ink); letter-spacing: -0.012em; }
@@ -533,12 +539,30 @@ main { display: block; }
   }
 }
 
+.hero-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-4);
+  margin-bottom: var(--s-5);
+}
+.hero-app-icon {
+  width: 60px;
+  height: 60px;
+  flex: none;
+  display: block;
+  filter: drop-shadow(0 10px 22px hsl(220 24% 8% / 0.24));
+}
+@media (prefers-color-scheme: dark) {
+  .hero-app-icon {
+    filter: drop-shadow(0 12px 26px hsl(0 0% 0% / 0.52));
+  }
+}
 .hero-text h1 {
   font-size: var(--t-hero);
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 1.02;
-  margin: var(--s-5) 0 var(--s-5);
+  margin: 0 0 var(--s-5);
   max-width: 14ch;
   color: var(--ink);
 }
@@ -841,6 +865,31 @@ main { display: block; }
   border-radius: 12px;
   padding: var(--s-6) var(--s-5);
   margin: var(--s-5) 0;
+}
+
+.arch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--s-4);
+  margin: var(--s-6) 0;
+}
+.arch-card {
+  padding: var(--s-5);
+  background: var(--paper-warm);
+  border: 0.5px solid var(--rule);
+  border-radius: 12px;
+}
+.arch-card h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 var(--s-2);
+  color: var(--ink);
+}
+.arch-card p {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-mute);
+  margin: 0;
 }
 
 /* ============================================================

@@ -59,7 +59,20 @@ if [ -d "$RESOURCE_BUNDLE" ]; then
     cp -R "$RESOURCE_BUNDLE" "${APP_BUNDLE}/Contents/Resources/"
 fi
 
-# Copy app icon
+# Compile native macOS 26 Light/Dark AppIcon.icon into Assets.car and copy full fallback AppIcon.icns
+if [ -d "${PROJECT_DIR}/MyUsage/Resources/AppIcon.icon" ]; then
+    ACTOOL_TMP="$(mktemp -d)"
+    xcrun actool "${PROJECT_DIR}/MyUsage/Resources/AppIcon.icon" \
+        --compile "${ACTOOL_TMP}" \
+        --app-icon AppIcon \
+        --platform macosx \
+        --minimum-deployment-target 26.0 \
+        --output-partial-info-plist "${ACTOOL_TMP}/partial.plist" >/dev/null
+    if [ -f "${ACTOOL_TMP}/Assets.car" ]; then
+        cp "${ACTOOL_TMP}/Assets.car" "${APP_BUNDLE}/Contents/Resources/Assets.car"
+    fi
+    rm -rf "${ACTOOL_TMP}"
+fi
 if [ -f "${PROJECT_DIR}/MyUsage/Resources/AppIcon.icns" ]; then
     cp "${PROJECT_DIR}/MyUsage/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 fi
