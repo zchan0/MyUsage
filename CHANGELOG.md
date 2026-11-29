@@ -6,6 +6,31 @@ All notable changes are listed here. Each release section is bilingual
 The English half of each section is what GitHub's Release page shows;
 the 中文 half lives here only.
 
+## v0.22.1 — 2026-11-28
+
+### Changed
+- **Redesigned macOS 26 adaptive Light & Dark app icon.** Replaced the legacy
+  4-bar graphic with a precision AI coding quota gauge (270° emerald-to-amber
+  arc, pace marker, centered AI spark, and `>_` CLI prompt) with optical sizing
+  across 16 px–1024 px. Packaged as a native Icon Composer bundle
+  (`AppIcon.icon` compiled into `Assets.car` with Light, Dark, and Tinted
+  appearances alongside a full-resolution `AppIcon.icns` fallback).
+- **Refreshed README and project site.** Updated English and Chinese READMEs
+  plus the GitHub Pages site (`zchan0.github.io/MyUsage`) with adaptive
+  Light/Dark icons, a new Open Graph social card, and accurate macOS 26 /
+  LiteLLM / statusline documentation.
+
+### 中文
+
+- **全新 macOS 26 原生明暗自适应 App Icon**：将旧版四色柱状图替换为更具识别度的
+  AI 编程配额仪表盘（270° 翠绿→琥珀弧环、pace 刻度标记、居中 AI 星芒与底部 `>_`
+  终端提示符），并对 16 px–1024 px 做三级光学尺寸适配。新增原生 Icon Composer
+  资源包 `AppIcon.icon`，打包时由 `actool` 编译产出支持 Light / Dark / Tinted
+  三态外观的 `Assets.car`（同时保留全尺寸 `AppIcon.icns` 兜底）。
+- **同步更新 README 与项目站点**：中英文 README 及 GitHub Page
+  （`zchan0.github.io/MyUsage`）接入明暗自适应图标与全新 OG 分享图，并将内容全面校准至
+  macOS 26 Liquid Glass、statusline 接入与 LiteLLM 网关的当前能力。
+
 ## v0.22.0 — 2026-11-27
 
 ### Added
