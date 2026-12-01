@@ -90,4 +90,48 @@ struct ClaudeLocalAccountTests {
         #expect(provider.snapshot?.sessionUsage?.percentUsed == 23.5)
         #expect(try Data(contentsOf: f.settings) == settingsBefore)
     }
+
+    @Test func cachedLimitsMatchAccountAndExpireIndependently() throws {
+        let f = try ClaudeStatuslineFixture()
+        defer { f.cleanup() }
+        let data = Data(#"""
+        {"oauthAccount":{"accountUuid":"synthetic-account","emailAddress":"alex@example.com"},
+         "cachedUsageUtilization":{"accountUuid":"synthetic-account","fetchedAtMs":1800000000000,"utilization":{
+           "limits":[false,
+             {"kind":"weekly_scoped","percent":false,"scope":{"model":{"display_name":"Malformed"}}},
+             {"kind":"weekly_scoped","is_active":1,"percent":10,"scope":{"model":{"display_name":"Not Boolean"}}},
+             {"kind":"weekly_scoped","is_active":false,"percent":10,"scope":{"model":{"display_name":"Inactive"}}},
+             {"kind":"weekly_scoped","is_active":null,"percent":84,"resets_at":1800000060000,
+               "scope":{"model":{"display_name":" Fable ","id":"FABLE/v1"}}},
+             {"kind":"weekly_scoped","percent":10,"scope":{"model":{"display_name":"fable"}}}],
+           "seven_day_fable":{"utilization":2},
+           "seven_day_opus":{"utilization":0},
+           "seven_day_sonnet":{"utilization":3,"resets_at":"2027-01-16T08:00:00Z"},
+           "seven_day_haiku":{"utilization":101}}}}
+        """#.utf8)
+        try data.write(to: f.accountURL)
+        let profile = ClaudeLocalAccount.readProfileAndLimits(from: f.accountURL)
+        #expect(profile.account == ClaudeLocalAccount.parse(data))
+        let cache = try #require(profile.cachedLimits)
+        #expect(cache.fetchedAt == f.now)
+        #expect(cache.limits.map(\.id) == ["fable-v1", "opus", "sonnet"])
+        #expect(cache.activeLimits(at: f.now.addingTimeInterval(-61)).isEmpty)
+        #expect(cache.activeLimits(at: f.now.addingTimeInterval(-60)).map(\.id) == ["fable-v1", "opus", "sonnet"])
+        #expect(cache.activeLimits(at: f.now.addingTimeInterval(60)).map(\.id) == ["opus", "sonnet"])
+        #expect(cache.activeLimits(at: f.now.addingTimeInterval(3600)).map(\.id) == ["opus", "sonnet"])
+        #expect(cache.activeLimits(at: f.now.addingTimeInterval(3601)).isEmpty)
+        #expect(try Data(contentsOf: f.accountURL) == data)
+
+        let raw = String(decoding: data, as: UTF8.self)
+        for invalid in [
+            raw.replacingOccurrences(of: "\"accountUuid\":\"synthetic-account\",\"fetchedAtMs\"", with: "\"accountUuid\":\"another-account\",\"fetchedAtMs\""),
+            raw.replacingOccurrences(of: "1800000000000", with: "253402300799001"),
+            raw.replacingOccurrences(of: "1800000000000", with: "true")
+        ] {
+            try Data(invalid.utf8).write(to: f.accountURL)
+            let result = ClaudeLocalAccount.readProfileAndLimits(from: f.accountURL)
+            #expect(result.account == profile.account)
+            #expect(result.cachedLimits == nil)
+        }
+    }
 }

@@ -350,6 +350,7 @@ struct UsageSnapshot: Sendable {
             (nil, onDemandUsagePercent),
             (worstModelQuota?.windowLabel, worstModelQuota?.percentUsed)
         ].compactMap { entry in entry.1.map { (entry.0, $0) } }
+            + weeklyByModel.filter { $0.scope == .model }.map { ($0.label as String?, $0.percent) }
 
         guard let best = candidates.max(by: { $0.percent < $1.percent }) else {
             return WorstUsage(percent: 0, label: nil)

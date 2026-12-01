@@ -20,10 +20,11 @@ struct ProviderUsageInstrument: View {
         let slots = scope == .today ? report.hours : report.days
         let hoveredSlot = hoveredIndex.flatMap { slots.indices.contains($0) ? slots[$0] : nil }
         let tokens = hoveredSlot?.totalTokens ?? summary.totalTokens
+        let cost = hoveredSlot?.costUSD ?? summary.costUSD
 
         GlassSheet {
             VStack(alignment: .leading, spacing: 0) {
-                header(summary: summary, hoveredSlot: hoveredSlot, tokens: tokens)
+                header(summary: summary, hoveredSlot: hoveredSlot, tokens: tokens, cost: cost)
                 sparkbars(slots)
                     .padding(.top, 11)
                 axis(slots)
@@ -36,7 +37,8 @@ struct ProviderUsageInstrument: View {
                     let costMinWidth = costColumnMinWidth
                     VStack(spacing: 6.5) {
                         ForEach(rows) { row in
-                            modelRow(row, totalTokens: tokens, costColumnMinWidth: costMinWidth)
+                            modelRow(row, totalTokens: tokens, totalCost: cost,
+                                     costColumnMinWidth: costMinWidth)
                         }
                     }
                     .padding(.top, 9)
@@ -50,13 +52,13 @@ struct ProviderUsageInstrument: View {
     private func header(
         summary: LocalUsageReport.ScopeSummary,
         hoveredSlot: LocalUsageReport.Bucket?,
-        tokens: Int
+        tokens: Int,
+        cost: Double
     ) -> some View {
-        let cost = hoveredSlot?.costUSD ?? summary.costUSD
         let hasUnpriced = hoveredSlot?.hasUnpricedTokens ?? summary.hasUnpricedTokens
         let hit = hoveredSlot.map(\.cacheHitRate) ?? summary.cacheHitRate
-        return HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(TokenCountFormatter.string(tokens))
                         .font(.system(size: 19, weight: .semibold))
@@ -69,47 +71,62 @@ struct ProviderUsageInstrument: View {
                         .font(.system(size: 11))
                         .foregroundStyle(palette.inkTertiary)
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .accessibilityElement(children: .combine)
-                subtitle(label: hoveredSlot?.label, tokens: tokens, hit: hit, cost: cost, hasUnpriced: hasUnpriced)
+                Spacer(minLength: 4)
+                scopePill
             }
-            Spacer(minLength: 0)
-            scopePill
+            subtitle(label: hoveredSlot?.label, tokens: tokens, hit: hit, cost: cost,
+                     hasUnpriced: hasUnpriced)
         }
     }
 
-    private func subtitle(label: String?, tokens: Int, hit: Double?, cost: Double, hasUnpriced: Bool) -> some View {
+    private func subtitle(
+        label: String?, tokens: Int, hit: Double?, cost: Double, hasUnpriced: Bool
+    ) -> some View {
         let cache = hit.flatMap { rate in rate > 0 ? String(format: "%.1f%% cache", rate) : nil }
-        let showsCost = report.hasCost && cost > 0
-        let hasActivityDetail = cache != nil || showsCost || tokens == 0
+        let pricingUnavailable = report.hasCost && tokens > 0 && cost <= 0 && hasUnpriced
+        let showsCost = cost > 0 || pricingUnavailable
+        let detail: String?
+        let tooltip: String
+        if cost > 0 {
+            detail = formattedCost(cost, hasUnpriced: hasUnpriced)
+            tooltip = costHelp(hasUnpriced: hasUnpriced)
+        } else if pricingUnavailable {
+            detail = "—"
+            tooltip = "Pricing unavailable for this model"
+        } else {
+            detail = tokens == 0 ? "No activity recorded" : nil
+            tooltip = ""
+        }
 
         return HStack(spacing: 4) {
             if let label {
                 Text(label)
                     .fontWeight(.medium)
                     .foregroundStyle(palette.inkPrimary)
-                if hasActivityDetail { separator }
+                if cache != nil || detail != nil { separator }
             }
 
             if let cache {
                 Text(cache)
-                if showsCost { separator }
+                    .help("Prompt cache hit rate")
+                if detail != nil { separator }
             }
 
-            if showsCost {
-                let amount = formattedCost(cost, hasUnpriced: hasUnpriced)
-                Text(report.costBasis == .reported && label != nil && tokens == 0 ? "\(amount) settled" : amount)
-                    .fontWeight(.medium)
-                    .foregroundStyle(palette.inkPrimary)
-                    .help(costHelp(hasUnpriced: hasUnpriced))
-            } else if tokens == 0 {
-                Text("No activity recorded")
+            if let detail {
+                Text(detail)
+                    .fontWeight(showsCost ? .medium : .regular)
+                    .foregroundStyle(showsCost ? palette.inkPrimary : palette.inkSecondary)
+                    .help(tooltip)
             }
         }
         .font(.system(size: 10.5))
         .monospacedDigit()
         .foregroundStyle(palette.inkSecondary)
         .lineLimit(1)
-        .frame(minHeight: 13, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 13, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
@@ -159,29 +176,35 @@ struct ProviderUsageInstrument: View {
     }
 
     private func sparkbars(_ slots: [LocalUsageReport.Bucket]) -> some View {
-        let counts = slots.map(\.totalTokens)
-        let maxTokens = max(1, counts.max() ?? 0)
+        let useCost = report.hasCost
+        let values = useCost ? slots.map(\.costUSD) : slots.map { Double($0.totalTokens) }
+        let maximum = values.max() ?? 0
+        let peak = useCost ? maximum : max(1, maximum)
         let currentIndex: Int? = switch scope {
         case .thirtyDays:
-            counts.indices.last
+            values.indices.last
         case .today:
             Calendar.current.component(.hour, from: .now)
         }
         let gap: CGFloat = 3
 
         return GeometryReader { geometry in
-            let slotCount = counts.count
+            let slotCount = values.count
             let width = max(0, (geometry.size.width - gap * CGFloat(max(0, slotCount - 1))) / CGFloat(max(1, slotCount)))
             let stride = width + gap
             HStack(alignment: .bottom, spacing: gap) {
-                ForEach(counts.indices, id: \.self) { index in
-                    let tokens = counts[index]
+                ForEach(values.indices, id: \.self) { index in
+                    let value = values[index]
                     let focused = hoveredIndex == index
                     let dimmed = hoveredIndex != nil && !focused
-                    let isCurrent = index == currentIndex && tokens > 0
-                    let height = tokens > 0 ? max(0.11, sqrt(Double(tokens) / Double(maxTokens))) : 0.04
+                    let hasActivity = value > 0
+                    let isCurrent = index == currentIndex && hasActivity
+                    let proportion = peak > 0 ? value / peak : 0
+                    let height = hasActivity && peak > 0
+                        ? max(0.11, useCost ? proportion : sqrt(proportion))
+                        : 0.04
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(barColor(tokens: tokens, focused: focused, isCurrent: isCurrent))
+                        .fill(barColor(hasActivity: hasActivity, focused: focused, isCurrent: isCurrent))
                         .opacity(dimmed ? 0.34 : (isCurrent && !focused ? 0.88 : 1))
                         .scaleEffect(x: focused ? 1.12 : 1, y: focused ? 1.03 : 1, anchor: .bottom)
                         .animation(PopoverMotion.hover, value: hoveredIndex)
@@ -191,7 +214,7 @@ struct ProviderUsageInstrument: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .overlay {
-                if let hoveredIndex, counts.indices.contains(hoveredIndex) {
+                if let hoveredIndex, values.indices.contains(hoveredIndex) {
                     Rectangle()
                         .fill(palette.inkTertiary.opacity(0.35))
                         .frame(width: 1, height: geometry.size.height)
@@ -218,20 +241,25 @@ struct ProviderUsageInstrument: View {
         .accessibilityHidden(true)
     }
 
-    private func barColor(tokens: Int, focused: Bool, isCurrent: Bool) -> Color {
+    private func barColor(hasActivity: Bool, focused: Bool, isCurrent: Bool) -> Color {
         if focused { return palette.sparkFocus }
-        if tokens == 0 { return palette.sparkEmpty }
+        if !hasActivity { return palette.sparkEmpty }
         return isCurrent ? palette.sparkToday : palette.sparkIdle
     }
 
     private func axis(_ slots: [LocalUsageReport.Bucket]) -> some View {
-        HStack {
+        let caption = if report.hasCost {
+            scope == .today ? "Today cost" : "30-day cost"
+        } else {
+            scope == .today ? "Today hourly" : "30-day trend"
+        }
+        return HStack {
             Text(slots.first?.label ?? "")
             Spacer()
             Text(slots.last?.label ?? "")
         }
         .overlay {
-            Text(scope == .today ? "Today hourly" : "30-day trend")
+            Text(caption)
         }
         .font(.system(size: 9.5))
         .monospacedDigit()
@@ -248,9 +276,14 @@ struct ProviderUsageInstrument: View {
     private func modelRow(
         _ row: LocalUsageReport.ModelSummary,
         totalTokens: Int,
+        totalCost: Double,
         costColumnMinWidth: CGFloat
     ) -> some View {
-        let share = row.tokens > 0 ? max(0.08, Double(row.tokens) / Double(max(1, totalTokens))) : 0
+        let share: Double = if report.hasCost && totalCost > 0 {
+            row.costUSD > 0 ? max(0.08, row.costUSD / totalCost) : (row.tokens > 0 ? 0.08 : 0)
+        } else {
+            row.tokens > 0 ? max(0.08, Double(row.tokens) / Double(max(1, totalTokens))) : 0
+        }
         let dimmed = row.tokens == 0 && row.costUSD <= 0
         return HStack(spacing: 8) {
             Capsule()
@@ -271,13 +304,6 @@ struct ProviderUsageInstrument: View {
                 .help(row.name)
 
             Spacer(minLength: 0)
-
-            if row.tokens > 0, let hit = row.cacheHitRate, hit > 0 {
-                Text("\(Int(hit.rounded()))%")
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.inkTertiary)
-                    .accessibilityLabel("\(Int(hit.rounded())) percent cache hit")
-            }
 
             Text(TokenCountFormatter.string(row.tokens))
                 .font(.system(size: 10.5, weight: .semibold))
@@ -331,6 +357,11 @@ struct ProviderUsageInstrument: View {
         case .reported:
             return "Cost reported directly by local session logs."
         case .estimated:
+            if report.hasReportedCost {
+                return hasUnpriced
+                    ? "Includes logged costs and API-equivalent estimates. Some models lack pricing."
+                    : "Includes logged costs and API-equivalent estimates from local tokens."
+            }
             return hasUnpriced
                 ? "Partial API-equivalent estimate from local tokens (some models lack pricing; not billed on subscriptions)."
                 : "API-equivalent estimate from local tokens and reference model pricing (not billed on subscriptions)."

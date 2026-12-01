@@ -49,12 +49,13 @@ struct LocalUsageReportTests {
         let tokensDay = try #require(report.days.first { $0.id == "2026-11-23" })
         #expect(tokensDay.combinedTokens == TokenUsage(input: 100, output: 20, cacheWrite5m: 10, cacheWrite1h: 40, cacheRead: 50))
         #expect(tokensDay.cacheHitRate == 25)
-        #expect(tokensDay.reportedCostUSD == 1.5)
+        #expect(tokensDay.reportedCostUSD == 0)
+        #expect(tokensDay.estimatedCostUSD > 0)
 
-        let settlement = try #require(report.days.first { $0.id == "2026-11-24" })
-        #expect(settlement.totalTokens == 0)
-        #expect(settlement.cacheHitRate == nil)
-        #expect(settlement.reportedCostUSD == 2.75)
+        let inactiveDay = try #require(report.days.first { $0.id == "2026-11-24" })
+        #expect(inactiveDay.totalTokens == 0)
+        #expect(inactiveDay.cacheHitRate == nil)
+        #expect(inactiveDay.costUSD == 0)
 
         #expect(report.hours[4].id == "04:00")
         #expect(report.hours[4].date == Self.date("2026-11-25T11:00:00Z"))
@@ -63,7 +64,9 @@ struct LocalUsageReportTests {
         #expect(report.summaryToday.cacheHitRate == 90)
         #expect(report.summaryToday.reportedCostUSD == 0.75)
         #expect(report.hasReportedCost)
-        #expect(report.summary30d.reportedCostUSD == 5)
+        #expect(report.summary30d.reportedCostUSD == 0.75)
+        #expect(report.costBasis == .estimated)
+        #expect(abs(report.summary30d.costUSD - report.days.reduce(0) { $0 + $1.costUSD }) < 1e-12)
         #expect(report.summary30d.totalTokens == 325)
         let weightedCacheHitRate = try #require(report.summary30d.cacheHitRate)
         #expect(abs(weightedCacheHitRate - 140.0 / 300 * 100) < 0.000_001)
@@ -73,46 +76,46 @@ struct LocalUsageReportTests {
         #expect(todayRows.map(\.id) == report.orderedModelNames)
         #expect(todayRows.first == .init(name: "Opus 5.5", tokens: 0, cacheHitRate: nil, reportedCostUSD: 0))
         #expect(report.modelRows(for: report.summaryToday) == todayRows)
-        #expect(report.modelRows(for: settlement).map(\.id) == report.orderedModelNames)
+        #expect(report.modelRows(for: inactiveDay).map(\.id) == report.orderedModelNames)
     }
 
-    @Test func claudeCostBaselineTracksEachFileAndCounterReset() throws {
+    @Test func claudeIgnoresCostCheckpointsAndTheirTimestamps() throws {
         let logs = try Logs()
         defer { logs.cleanup() }
         try logs.write("""
-        {"type":"cost-state","timestamp":"2026-10-26T20:00:00Z","modelUsage":{"claude-opus-5-5":{"costUSD":5}}}
-        {"type":"cost-state","timestamp":"2026-10-27T06:00:00Z","modelUsage":{"claude-opus-5-5":{"costUSD":6.25}}}
-        {"type":"cost-state","timestamp":"2026-11-25T11:17:00Z","modelUsage":{"claude-opus-5-5":{"costUSD":6.25}}}
-        {"type":"cost-state","modelUsage":{"claude-opus-5-5":{"costUSD":-4}}}
-        {"type":"cost-state","modelUsage":{"claude-opus-5-5":{"costUSD":1.5},"claude-fable-5-2":{"costUSD":"invalid"}}}
         {"type":"cost-state","modelUsage":{"claude-opus-5-5":{"costUSD":2}}}
-        """)
-        try logs.write("""
-        {"type":"cost-state","modelUsage":{"claude-opus-5-5":{"costUSD":100}}}
         {"type":"cost-state","timestamp":"2026-11-25T11:17:00Z","modelUsage":{"claude-opus-5-5":{"costUSD":3}}}
-        """, name: "other-session.jsonl")
-
-        let report = ClaudeLogParser.scanLocalUsage(roots: [logs.root], now: Self.now, calendar: Self.calendar)
-        #expect(report.days.first?.reportedCostUSD == 1.25)
-        #expect(report.summaryToday.reportedCostUSD == 5)
-        #expect(report.hours[4].reportedCostUSD == 5)
-        #expect(report.summary30d.reportedCostUSD == 6.25)
-        #expect(report.summary30d.totalTokens == 0)
-        #expect(report.orderedModelNames == ["Opus 5.5"])
-    }
-
-    @Test func claudeTracksUndatedCostsWithoutAttributingThemToAnHour() throws {
-        let logs = try Logs()
-        defer { logs.cleanup() }
-        try logs.write("""
-        {"type":"cost-state","modelUsage":{"claude-opus-5-5":{"costUSD":2}}}
-
-        {"type":"cost-state","timestamp":"2026-11-25T11:17:00Z","modelUsage":{"claude-opus-5-5":{"costUSD":3.5}}}
+        {"type":"assistant","costUSD":1,"message":{"model":"claude-opus-5-5","usage":{"input_tokens":100}}}
         """)
 
         let report = ClaudeLogParser.scanLocalUsage(roots: [logs.root], now: Self.now, calendar: Self.calendar)
-        #expect(report.summary30d.reportedCostUSD == 1.5)
-        #expect(report.hours[4].reportedCostUSD == 1.5)
+        #expect(report.days.allSatisfy { $0.costUSD == 0 })
+        #expect(report.hours.allSatisfy { $0.costUSD == 0 })
+        #expect(report.summary30d.costUSD == 0)
+        #expect(report.summary30d.totalTokens == 0)
+        #expect(report.orderedModelNames.isEmpty)
+    }
+
+    @Test func mixedTurnCostsAgreeAcrossDaysHoursAndModelRows() throws {
+        let logs = try Logs()
+        defer { logs.cleanup() }
+        try logs.write("""
+        {"type":"assistant","timestamp":"2026-11-24T11:17:00Z","costUSD":2,"message":{"model":"claude-opus-5-5","usage":{}}}
+        {"type":"assistant","timestamp":"2026-11-25T11:17:00Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":125000}}}
+        {"type":"assistant","timestamp":"2026-11-25T11:30:00Z","costUSD":0.25,"message":{"model":"claude-opus-5-5","usage":{"input_tokens":500}}}
+        {"type":"assistant","timestamp":"2026-11-25T12:17:00Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":25000}}}
+        """)
+
+        let report = ClaudeLogParser.scanLocalUsage(roots: [logs.root], now: Self.now, calendar: Self.calendar)
+        #expect(report.costBasis == .estimated)
+        #expect(report.summary30d.reportedCostUSD == 2.25)
+        #expect(report.summary30d.estimatedCostUSD == 1)
+        #expect(report.summary30d.costUSD == 3.25)
+        #expect(report.summaryToday.costUSD == 1.25)
+        #expect(report.hours[4].costUSD == 0.75)
+        #expect(report.summary30d.costUSD == report.days.reduce(0) { $0 + $1.costUSD })
+        #expect(report.summaryToday.costUSD == report.hours.reduce(0) { $0 + $1.costUSD })
+        #expect(report.modelRows(for: report.summaryToday).first?.costUSD == 1.25)
     }
 
     @Test func codexTracksModelAndTimestampWithinEachFile() throws {
@@ -136,22 +139,21 @@ struct LocalUsageReportTests {
         #expect(report.hasCost)
         #expect(report.costBasis == .estimated)
         #expect(report.summary30d.reportedCostUSD == 0)
-        // gpt-5.2-codex -> gpt-5.2 (1.75 / 14 / 0.175): (50*1.75 + 10*14 + 30*0.175) / 1e6 = 0.00023275
-        // gpt-5.5-2026-11-01 -> gpt-5.5 (5 / 30 / 0.5): (0*5 + 5*30 + 30*0.5) / 1e6 = 0.000165
-        let expectedCodexTotal = (50 * 1.75 + 10 * 14 + 30 * 0.175 + 5 * 30 + 30 * 0.5) / 1_000_000.0
+        // gpt-5.2-codex -> gpt-5.2 (1.75 / 14 / 0.175), gpt-5.5-2026-11-01 -> gpt-5.5 (5 / 30 / 0.5)
+        let expectedCodexTotal = (50 * 1.75 + 7 * 14 + 30 * 0.175 + 3 * 30 + 30 * 0.5) / 1_000_000.0
         #expect(abs(report.summary30d.estimatedCostUSD - expectedCodexTotal) < 1e-12)
         #expect(!report.summary30d.hasUnpricedTokens)
         #expect(report.orderedModelNames == ["GPT-5.2 Codex", "GPT-5.5"])
         #expect(report.days.count == 30)
         #expect(report.days.last?.label == "Today")
-        #expect(report.days.last?.totalTokens == 125)
+        #expect(report.days.last?.totalTokens == 120)
         #expect(report.hours.count == 24)
         #expect(report.hours[4].id == "04:00")
-        #expect(report.hours[4].combinedTokens == TokenUsage(input: 50, output: 10, cachedInput: 30))
+        #expect(report.hours[4].combinedTokens == TokenUsage(input: 50, output: 7, cachedInput: 30))
         #expect(report.hours[4].cacheHitRate == 37.5)
-        #expect(report.hours[5].combinedTokens == TokenUsage(output: 5, cachedInput: 30))
+        #expect(report.hours[5].combinedTokens == TokenUsage(output: 3, cachedInput: 30))
         #expect(report.hours[5].cacheHitRate == 100)
-        #expect(report.modelRows(for: report.summary30d).map(\.tokens) == [90, 35])
+        #expect(report.modelRows(for: report.summary30d).map(\.tokens) == [87, 33])
     }
 
     @Test(arguments: [
@@ -165,6 +167,58 @@ struct LocalUsageReportTests {
     ])
     func normalizesAntigravityDisplayModel(raw: String, expected: String?) {
         #expect(AntigravityLogParser.normalizeDisplayModel(raw) == expected)
+    }
+
+    @Test func antigravityDefaultRootsHonorCLIOverrideAndDeduplicate() {
+        let home = URL(fileURLWithPath: "/synthetic/home", isDirectory: true)
+        let legacy = home.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
+        let cli = home.appendingPathComponent(".gemini/antigravity-cli/brain", isDirectory: true)
+        let ide = home.appendingPathComponent(".gemini/antigravity-ide/brain", isDirectory: true)
+        let custom = home.appendingPathComponent("custom-cli/brain", isDirectory: true)
+        let key = "ANTIGRAVITY_CLI_CONFIG_DIR"
+
+        #expect(AntigravityLogParser.defaultRoots(home: home, environment: [:]) == [legacy, cli, ide])
+        #expect(AntigravityLogParser.defaultRoots(home: home, environment: [key: " \t\n"]) == [legacy, cli, ide])
+        #expect(AntigravityLogParser.defaultRoots(
+            home: home, environment: [key: "  \(home.path)/custom-cli\n"]
+        ) == [legacy, custom, ide])
+        #expect(AntigravityLogParser.defaultRoots(
+            home: home, environment: [key: "\(home.path)/.gemini/antigravity-ide/../antigravity"]
+        ) == [legacy, ide])
+    }
+
+    @Test func antigravityCombinesCLIAndIDETranscriptsWithoutRecountingRepeatedRoot() throws {
+        let logs = try Logs()
+        defer { logs.cleanup() }
+        let roots = AntigravityLogParser.defaultRoots(home: logs.root, environment: [:])
+        let cli = try #require(roots.dropFirst().first)
+        let ide = try #require(roots.last)
+        let locations = [(cli, "2026-11-25T11:10:00Z", 150), (ide, "2026-11-24T12:00:00Z", 350)]
+        for (root, timestamp, tokens) in locations {
+            let directory = root.appendingPathComponent("conversation/.system_generated/logs", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let transcript = Data("""
+            {"created_at":"\(timestamp)","model":"gemini-4-neon","input_tokens":\(tokens)}
+            """.utf8)
+            let file = directory.appendingPathComponent("transcript.jsonl")
+            try transcript.write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Self.now], ofItemAtPath: file.path)
+
+            let chunks = directory.appendingPathComponent("chunks", isDirectory: true)
+            try FileManager.default.createDirectory(at: chunks, withIntermediateDirectories: true)
+            try transcript.write(to: chunks.appendingPathComponent("transcript.jsonl"))
+        }
+
+        let pricing = ModelPricingCatalog(tables: [.google: [
+            "gemini-4-neon": .init(inputPerMillion: 10, outputPerMillion: 0)
+        ]])
+        let report = AntigravityLogParser.scanLocalUsage(
+            roots: roots + [cli], now: Self.now, calendar: Self.calendar, pricing: pricing
+        )
+        #expect(report.summary30d.totalTokens == 500)
+        #expect(report.hours[4].totalTokens == 150)
+        #expect(abs(report.summary30d.costUSD - 0.005) < 1e-12)
+        #expect(abs(report.summaryToday.costUSD - 0.0015) < 1e-12)
     }
 
     @Test func antigravityScansTranscriptOnlyAndComputesCacheHitRate() throws {

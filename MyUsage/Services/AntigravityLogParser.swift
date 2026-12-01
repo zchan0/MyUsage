@@ -3,7 +3,7 @@ import Foundation
 /// Parses Antigravity's local conversation transcript logs to aggregate token
 /// usage and prompt-cache hit rates by model.
 ///
-/// Log location: `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
+/// Transcript paths are relative to each supported Antigravity brain directory.
 ///
 /// Only `transcript.jsonl` is read (never `transcript_full.jsonl`, which mirrors
 /// the same steps with untruncated payloads and would double-count tokens).
@@ -33,9 +33,21 @@ enum AntigravityLogParser {
         }
     }
 
-    static func defaultRoots() -> [URL] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return [home.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)]
+    static func defaultRoots(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [URL] {
+        let override = environment["ANTIGRAVITY_CLI_CONFIG_DIR"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cliConfig = override.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        let roots = [
+            home.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true),
+            cliConfig.appendingPathComponent("brain", isDirectory: true),
+            home.appendingPathComponent(".gemini/antigravity-ide/brain", isDirectory: true)
+        ]
+        var seen: Set<URL> = []
+        return roots.map(\.standardizedFileURL).filter { seen.insert($0).inserted }
     }
 
     private static let effortSuffixes: Set<String> = [

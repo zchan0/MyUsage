@@ -31,8 +31,62 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
     struct RateLimits: Codable, Sendable, Equatable {
         let fiveHour: Window?
         let sevenDay: Window?
+        let modelLimits: [ModelLimit]?
+
+        init(fiveHour: Window?, sevenDay: Window?, modelLimits: [ModelLimit]? = nil) {
+            self.fiveHour = fiveHour
+            self.sevenDay = sevenDay
+            self.modelLimits = modelLimits
+        }
+
         enum CodingKeys: String, CodingKey {
-            case fiveHour = "five_hour", sevenDay = "seven_day"
+            case fiveHour = "five_hour", sevenDay = "seven_day", modelLimits = "model_limits"
+        }
+    }
+
+    struct ModelLimit: Codable, Sendable, Equatable {
+        let id: String
+        let label: String
+        let usedPercentage: Double
+        let resetsAt: Double?
+
+        var isValid: Bool {
+            !id.isEmpty && id.utf8.count <= 128
+                && !label.isEmpty && label.utf8.count <= 80
+                && label == label.trimmingCharacters(in: .whitespacesAndNewlines)
+                && !label.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                && usedPercentage.isFinite && (0...100).contains(usedPercentage)
+                && (resetsAt.map { $0.isFinite && $0 > 0 && $0 <= 253_402_300_799 } ?? true)
+        }
+
+        enum FlatModel: String, CaseIterable, CodingKey {
+            case fable = "seven_day_fable"
+            case opus = "seven_day_opus"
+            case sonnet = "seven_day_sonnet"
+            case haiku = "seven_day_haiku"
+
+            var label: String { rawValue.dropFirst("seven_day_".count).capitalized }
+        }
+
+        static func normalized(label: String, id: String? = nil, percent: Double, resetsAt: Double?) -> Self? {
+            let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            func slug(_ value: String) -> String {
+                value.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+            }
+            let explicitID = id.map(slug) ?? ""
+            let limit = Self(id: explicitID.isEmpty ? slug(label) : explicitID,
+                             label: label, usedPercentage: percent, resetsAt: resetsAt)
+            return limit.isValid ? limit : nil
+        }
+
+        static func collect(_ candidates: some Sequence<Self>) -> [Self] {
+            var labels: Set<String> = []
+            var limits: [Self] = []
+            for limit in candidates where labels.insert(limit.label.lowercased()).inserted {
+                limits.append(limit)
+                if limits.count == 16 { break }
+            }
+            return limits
         }
     }
 
@@ -68,6 +122,7 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
             && !sessionID.isEmpty && sessionID.utf8.count <= 256
             && !claudeCodeVersion.isEmpty && claudeCodeVersion.utf8.count <= 128
             && (rateLimits.fiveHour?.isValid ?? true) && (rateLimits.sevenDay?.isValid ?? true)
+            && (rateLimits.modelLimits?.count ?? 0) <= 16 && (rateLimits.modelLimits?.allSatisfy(\.isValid) ?? true)
             && (resetCredits?.count ?? 0) <= 32 && (resetCredits?.allSatisfy(\.isValid) ?? true)
     }
 
@@ -94,12 +149,52 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
             resetCredits.append(grant)
             if resetCredits.count == 32 { break }
         }
+        let modelLimits = captureModelLimits(limits, topLevel: input["limits"] as? [Any] ?? [])
         let value = Self(schemaVersion: 1, receivedAt: receivedAt.timeIntervalSince1970,
                          sessionID: session, claudeCodeVersion: version,
-                         rateLimits: .init(fiveHour: window("five_hour"), sevenDay: window("seven_day")),
+                         rateLimits: .init(fiveHour: window("five_hour"), sevenDay: window("seven_day"),
+                                           modelLimits: modelLimits.isEmpty ? nil : modelLimits),
                          resetCredits: resetCredits.isEmpty ? nil : resetCredits)
         guard value.isValid else { throw ClaudeStatuslineError.invalidSnapshot }
         return value
+    }
+
+    private static func captureModelLimits(_ fields: [String: Any], topLevel: [Any]) -> [ModelLimit] {
+        func limit(_ row: [String: Any], label: String, id: String? = nil, percentKeys: [String]) -> ModelLimit? {
+            guard let percent = percentKeys.lazy.compactMap({ key -> Double? in
+                guard let number = row[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      (0...100).contains(number.doubleValue) else { return nil }
+                return number.doubleValue
+            }).first else { return nil }
+            var resetsAt: Double?
+            if let reset = row["resets_at"], !(reset is NSNull) {
+                guard let parsed = parseResetTimestamp(reset) else { return nil }
+                resetsAt = parsed
+            }
+            return ModelLimit.normalized(label: label, id: id, percent: percent, resetsAt: resetsAt)
+        }
+
+        let percentageKeys = ["used_percentage", "percent", "utilization"]
+        let direct = (fields["model_scoped"] as? [Any] ?? []).compactMap { raw -> ModelLimit? in
+            guard let row = raw as? [String: Any], let label = row["display_name"] as? String else { return nil }
+            return limit(row, label: label, percentKeys: percentageKeys)
+        }
+        let structured = ((fields["limits"] as? [Any] ?? []) + topLevel).compactMap { raw -> ModelLimit? in
+            guard let row = raw as? [String: Any], row["kind"] as? String == "weekly_scoped",
+                  let scope = row["scope"] as? [String: Any], let model = scope["model"] as? [String: Any],
+                  let label = model["display_name"] as? String else { return nil }
+            if let active = row["is_active"], !(active is NSNull) {
+                guard let flag = active as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                      flag.boolValue else { return nil }
+            }
+            return limit(row, label: label, id: model["id"] as? String,
+                         percentKeys: ["percent", "used_percentage", "utilization"])
+        }
+        let flat = ModelLimit.FlatModel.allCases.compactMap { field -> ModelLimit? in
+            guard let row = fields[field.rawValue] as? [String: Any] else { return nil }
+            return limit(row, label: field.label, percentKeys: percentageKeys)
+        }
+        return ModelLimit.collect(direct + structured + flat)
     }
 
     private static func parseGrant(_ fields: [String: Any]) -> ResetCreditGrant? {
@@ -119,7 +214,7 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
 
         var endsAt: Double?
         if let expiry = field("ends_at", "endsAt", "expires_at", "expiresAt") {
-            guard let timestamp = parseGrantExpiry(expiry) else { return nil }
+            guard let timestamp = parseResetTimestamp(expiry) else { return nil }
             endsAt = timestamp
         }
 
@@ -133,7 +228,7 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
         return grant.isValid ? grant : nil
     }
 
-    private static func parseGrantExpiry(_ raw: Any) -> Double? {
+    static func parseResetTimestamp(_ raw: Any) -> Double? {
         if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
             let seconds = number.doubleValue
             return seconds > 10_000_000_000 ? seconds / 1_000 : seconds

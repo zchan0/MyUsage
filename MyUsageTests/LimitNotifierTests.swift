@@ -44,8 +44,12 @@ struct LimitNotifierTests {
         let now = fixture.now
         let limits = """
         "five_hour":{"used_percentage":97,"resets_at":\(now.timeIntervalSince1970 + 3600)},
-        "seven_day":{"used_percentage":97,"resets_at":\(now.timeIntervalSince1970 + 7 * 86400)}
+        "seven_day":{"used_percentage":97,"resets_at":\(now.timeIntervalSince1970 + 7 * 86400)},
+        "seven_day_fable":{"used_percentage":98}
         """
+        try Data("""
+        {"cachedUsageUtilization":{"fetchedAtMs":1800000000000,"utilization":{"seven_day_opus":{"utilization":98}}}}
+        """.utf8).write(to: fixture.accountURL)
         try fixture.store.write(
             fixture.input(limits: scenario == .waiting ? "" : limits),
             now: scenario == .stale ? now.addingTimeInterval(-86400) : now
@@ -73,7 +77,12 @@ struct LimitNotifierTests {
         }
         let observations = LimitNotifier.observations(from: provider)
         #expect(LimitNotifier.observations(from: [provider]) == observations)
-        #expect(observations.count == (scenario == .valid ? 2 : 0))
+        #expect(observations.count == (scenario == .valid ? 3 : 0))
+        if scenario == .valid {
+            #expect(observations.last == .init(id: "claude.weekly.fable", providerName: "Claude Code",
+                                               accountLabel: nil, limitName: "Fable weekly limit", percent: 98,
+                                               resetCountdown: nil))
+        }
 
         let suite = "LimitNotifierTests.ClaudeSnapshot.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

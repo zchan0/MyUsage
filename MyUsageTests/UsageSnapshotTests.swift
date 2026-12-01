@@ -44,6 +44,17 @@ struct UsageSnapshotTests {
         #expect(snapshot.worstUsagePercent == 55)
     }
 
+    @Test func worstUsageIncludesModelScopedWeeklyQuota() {
+        var snapshot = UsageSnapshot()
+        snapshot.sessionUsage = .init(percentUsed: 28, resetsAt: nil)
+        snapshot.weeklyUsage = .init(percentUsed: 45, resetsAt: nil)
+        snapshot.weeklyByModel = [
+            .init(label: "Fable", percent: 98, scope: .model),
+            .init(label: "Daily Routines", percent: 100, scope: .product)
+        ]
+        #expect(snapshot.worstUsage == .init(percent: 98, label: "Fable"))
+    }
+
     @Test("worstUsage labels the session window as 5h when it wins")
     func worstUsageLabelsSession() {
         var snapshot = UsageSnapshot()

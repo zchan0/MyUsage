@@ -16,7 +16,7 @@ struct LocalUsageReport: Sendable, Equatable {
         var hasUnpricedTokens: Bool = false
 
         var totalTokens: Int { tokens.total }
-        var costUSD: Double { reportedCostUSD > 0 ? reportedCostUSD : estimatedCostUSD }
+        var costUSD: Double { reportedCostUSD + estimatedCostUSD }
 
         var cacheHitRate: Double? {
             let hits = tokens.cacheRead + tokens.cachedInput
@@ -63,7 +63,7 @@ struct LocalUsageReport: Sendable, Equatable {
         let estimatedCostUSD: Double
         let hasUnpricedTokens: Bool
 
-        var costUSD: Double { reportedCostUSD > 0 ? reportedCostUSD : estimatedCostUSD }
+        var costUSD: Double { reportedCostUSD + estimatedCostUSD }
 
         init(
             name: String,
@@ -90,7 +90,7 @@ struct LocalUsageReport: Sendable, Equatable {
         let hasUnpricedTokens: Bool
         let models: [ModelSummary]
 
-        var costUSD: Double { reportedCostUSD > 0 ? reportedCostUSD : estimatedCostUSD }
+        var costUSD: Double { reportedCostUSD + estimatedCostUSD }
     }
 
     let days: [Bucket]
@@ -102,8 +102,8 @@ struct LocalUsageReport: Sendable, Equatable {
 
     var hasCost: Bool { hasReportedCost || hasEstimatedCost }
     var costBasis: CostBasis {
-        if hasReportedCost { return .reported }
         if hasEstimatedCost { return .estimated }
+        if hasReportedCost { return .reported }
         return .none
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Parses Claude Code's local JSONL session logs to build `LocalUsageReport`
-/// (token activity, prompt-cache hit rates, and agent-reported costs).
+/// (token activity, prompt-cache hit rates, and per-turn costs).
 ///
 /// Log location: `~/.claude/projects/**/*.jsonl` (legacy) or
 /// `~/.config/claude/projects/**/*.jsonl` (Claude Code v1.0.30+).
@@ -14,24 +14,34 @@ enum ClaudeLogParser {
         let timestamp: String?
         let message: Message?
         let costUSD: Double?
-        let modelUsage: [String: ModelCostEntry]?
+        let requestId: String?
 
         enum CodingKeys: String, CodingKey {
-            case type, timestamp, message, costUSD, modelUsage
+            case type, timestamp, message, costUSD, requestId
         }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             type = try? values.decode(String.self, forKey: .type)
-            timestamp = try? values.decode(String.self, forKey: .timestamp)
+            timestamp = type == "cost-state" ? nil : try? values.decode(String.self, forKey: .timestamp)
             message = type == "assistant" ? try? values.decode(Message.self, forKey: .message) : nil
             costUSD = type == "assistant" ? try? values.decode(Double.self, forKey: .costUSD) : nil
-            modelUsage = type == "cost-state" ? try? values.decode([String: ModelCostEntry].self, forKey: .modelUsage) : nil
+            requestId = type == "assistant" ? try? values.decode(String.self, forKey: .requestId) : nil
         }
 
         struct Message: Decodable {
+            let id: String?
             let model: String?
             let usage: Usage?
+
+            private enum CodingKeys: String, CodingKey { case id, model, usage }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                id = try? values.decode(String.self, forKey: .id)
+                model = try? values.decode(String.self, forKey: .model)
+                usage = try? values.decode(Usage.self, forKey: .usage)
+            }
         }
 
         struct Usage: Decodable {
@@ -85,15 +95,44 @@ enum ClaudeLogParser {
         }
     }
 
-    private struct ModelCostEntry: Decodable {
-        let costUSD: Double?
+    private struct DedupKey: Hashable {
+        let messageID: String
+        let requestID: String?
+    }
 
-        enum CodingKeys: String, CodingKey { case costUSD }
+    private struct Turn {
+        let key: DedupKey?
+        var usage: (rawModel: String, displayModel: String, tokens: TokenUsage)?
+        var reportedCost: Double
+        var time: Date?
 
-        init(from decoder: Decoder) {
-            // Decode each model total independently.
-            let values = try? decoder.container(keyedBy: CodingKeys.self)
-            costUSD = try? values?.decode(Double.self, forKey: .costUSD)
+        init(row: LocalUsageRow, time: Date?) {
+            if let id = row.message?.id, !id.isEmpty {
+                key = DedupKey(messageID: id, requestID: row.requestId)
+            } else {
+                key = nil
+            }
+            if let raw = row.message?.model, let model = normalizeDisplayModel(raw), let usage = row.message?.usage {
+                self.usage = (raw, model, usage.tokens)
+            }
+            let cost = row.costUSD ?? 0
+            reportedCost = cost.isFinite && cost > 0 ? cost : 0
+            self.time = time
+        }
+
+        mutating func merge(_ turn: Self, timestamp: String?) {
+            if let candidate = turn.usage, usage.map({ candidate.tokens.total >= $0.tokens.total }) ?? true {
+                usage = candidate
+            }
+            if turn.reportedCost > 0 { reportedCost = turn.reportedCost }
+            // An undated stream update can inherit a timestamp from another turn in the file.
+            if let timestamp,
+               let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
+                    ?? (try? Date.ISO8601FormatStyle().parse(timestamp)) {
+                time = date
+            } else if time == nil {
+                time = turn.time
+            }
         }
     }
 
@@ -125,34 +164,43 @@ enum ClaudeLogParser {
     static func scanLocalUsage(
         roots: [URL] = defaultRoots(),
         now: Date = .now,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        pricing: ModelPricingCatalog = .bundledFallback
     ) -> LocalUsageReport {
         var scan = LocalUsageLogScan(now: now, calendar: calendar)
         let decoder = JSONDecoder()
+        let today = calendar.startOfDay(for: now)
+        var seenMessageKeys: Set<DedupKey> = []
         for file in scan.files(in: roots) {
-            var previousCostByModel: [String: Double] = [:]
+            var turns: [Turn] = []
+            var indices: [DedupKey: Int] = [:]
             LocalUsageLogScan.readRows(in: file, decoder: decoder, timestamp: \LocalUsageRow.timestamp) { row, time in
-                switch row.type {
-                case "assistant":
-                    guard let time, let rawModel = row.message?.model, let usage = row.message?.usage,
-                          let model = normalizeDisplayModel(rawModel) else { return }
-                    let cost = row.costUSD ?? 0
-                    let reportedCost = cost.isFinite && cost > 0 ? cost : 0
-                    let tokens = usage.tokens
-                    guard !tokens.isEmpty || reportedCost > 0 else { return }
-                    scan.add(.init(tokens: tokens, reportedCostUSD: reportedCost), for: model, at: time)
-                case "cost-state":
-                    guard let entries = row.modelUsage else { return }
-                    for rawModel in entries.keys.sorted() {
-                        guard let cost = entries[rawModel]?.costUSD, cost.isFinite, cost >= 0 else { continue }
-                        let previous = previousCostByModel.updateValue(cost, forKey: rawModel) ?? 0
-                        let delta = cost >= previous ? cost - previous : cost
-                        guard let time, delta > 0, let model = normalizeDisplayModel(rawModel) else { continue }
-                        scan.add(.init(reportedCostUSD: delta), for: model, at: time)
+                guard row.type == "assistant" else { return }
+                let turn = Turn(row: row, time: time)
+                if let key = turn.key {
+                    guard !seenMessageKeys.contains(key) else { return }
+                    if let index = indices[key] {
+                        turns[index].merge(turn, timestamp: row.timestamp)
+                        return
                     }
-                default:
-                    break
+                    indices[key] = turns.count
                 }
+                turns.append(turn)
+            }
+            for turn in turns {
+                guard let time = turn.time, time >= scan.windowStart, calendar.startOfDay(for: time) <= today,
+                      let usage = turn.usage, !usage.tokens.isEmpty || turn.reportedCost > 0 else { continue }
+                if let key = turn.key { seenMessageKeys.insert(key) }
+                let metrics: LocalUsageReport.ModelMetrics
+                if turn.reportedCost > 0 {
+                    metrics = .init(tokens: usage.tokens, reportedCostUSD: turn.reportedCost)
+                } else {
+                    let estimated = pricing.estimateCost(for: usage.tokens, rawModel: usage.rawModel,
+                                                         preferredVendor: .anthropic)
+                    metrics = .init(tokens: usage.tokens, estimatedCostUSD: estimated ?? 0,
+                                    hasUnpricedTokens: estimated == nil)
+                }
+                scan.add(metrics, for: usage.displayModel, at: time)
             }
         }
         return scan.report()

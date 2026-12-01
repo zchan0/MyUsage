@@ -211,6 +211,17 @@ final class LimitNotifier {
                 resetCountdown: weekly.resetCountdown
             ))
         }
+        for row in snap.weeklyByModel where row.scope == .model {
+            let window = UsageWindow(percentUsed: row.percent, resetsAt: row.resetsAt, windowDuration: 7 * 86400)
+            rows.append(.init(
+                id: "\(kindRaw).weekly.\(row.id)",
+                providerName: display,
+                accountLabel: accountLabel,
+                limitName: "\(row.label) weekly limit",
+                percent: row.percent,
+                resetCountdown: window.resetCountdown
+            ))
+        }
         if let pct = snap.totalUsagePercent {
             rows.append(.init(
                 id: "\(kindRaw).included",

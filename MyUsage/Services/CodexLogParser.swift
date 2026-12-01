@@ -29,29 +29,39 @@ enum CodexLogParser {
 
     private struct Info: Decodable {
         let lastTokenUsage: Usage?
+        let totalTokenUsage: Usage?
         enum CodingKeys: String, CodingKey {
             case lastTokenUsage = "last_token_usage"
+            case totalTokenUsage = "total_token_usage"
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            lastTokenUsage = try? values.decode(Usage.self, forKey: .lastTokenUsage)
+            totalTokenUsage = try? values.decode(Usage.self, forKey: .totalTokenUsage)
         }
     }
 
-    private struct Usage: Decodable {
+    private struct Usage: Decodable, Equatable {
         let inputTokens: Int?
         let cachedInputTokens: Int?
         let outputTokens: Int?
         let reasoningOutputTokens: Int?
+        let totalTokens: Int?
 
         enum CodingKeys: String, CodingKey {
             case inputTokens = "input_tokens"
             case cachedInputTokens = "cached_input_tokens"
             case outputTokens = "output_tokens"
             case reasoningOutputTokens = "reasoning_output_tokens"
+            case totalTokens = "total_tokens"
         }
 
         var tokens: TokenUsage {
-            let cached = cachedInputTokens ?? 0
+            let cached = max(0, cachedInputTokens ?? 0)
             return TokenUsage(
-                input: max(0, (inputTokens ?? 0) - cached),
-                output: (outputTokens ?? 0) + (reasoningOutputTokens ?? 0),
+                input: max(0, max(0, inputTokens ?? 0) - cached),
+                output: max(0, outputTokens ?? 0, reasoningOutputTokens ?? 0),
                 cachedInput: cached
             )
         }
@@ -106,6 +116,7 @@ enum CodexLogParser {
         let decoder = JSONDecoder()
         for file in scan.files(in: roots) {
             var currentModel: (raw: String, display: String)?
+            var previousTotalUsage: Usage?
             LocalUsageLogScan.readRows(in: file, decoder: decoder, timestamp: \Row.timestamp) { row, time in
                 switch row.type {
                 case "turn_context":
@@ -113,8 +124,12 @@ enum CodexLogParser {
                         normalizeModelFamily(raw).map { (raw, $0) }
                     }
                 case "event_msg":
-                    guard row.payload?.type == "token_count", let usage = row.payload?.info?.lastTokenUsage,
-                          let model = currentModel, let time else { return }
+                    guard row.payload?.type == "token_count", let info = row.payload?.info else { return }
+                    if let totalUsage = info.totalTokenUsage {
+                        guard totalUsage != previousTotalUsage else { return }
+                        previousTotalUsage = totalUsage
+                    }
+                    guard let usage = info.lastTokenUsage, let model = currentModel, let time else { return }
                     let tokens = usage.tokens
                     guard !tokens.isEmpty else { return }
                     let estimated = pricing.estimateCost(for: tokens, rawModel: model.raw, preferredVendor: .openai)

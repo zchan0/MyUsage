@@ -178,8 +178,6 @@ enum PreviewFixtures {
             guard let day = calendar.date(byAdding: .day, value: index - 29, to: today) else { continue }
             if amount > 0 {
                 daily[day] = sampleModels(for: kind, scale: amount, seed: index)
-            } else if kind == .claude && index == 23 {
-                daily[day] = ["Opus 5.5": .init(reportedCostUSD: 1.18)]
             }
         }
 
@@ -199,20 +197,24 @@ enum PreviewFixtures {
         let activity = scale * (hourly ? 120_000 : 1_500_000)
         let pricing = ModelPricingCatalog.bundledFallback
         if kind == .claude {
+            func metrics(_ tokens: TokenUsage, model: String) -> LocalUsageReport.ModelMetrics {
+                let cost = pricing.estimateCost(for: tokens, rawModel: model, preferredVendor: .anthropic)
+                return .init(tokens: tokens, estimatedCostUSD: cost ?? 0, hasUnpricedTokens: cost == nil)
+            }
             var models: [String: LocalUsageReport.ModelMetrics] = [
-                "Opus 5.5": .init(tokens: TokenUsage(
+                "Opus 5.5": metrics(TokenUsage(
                     input: activity / 50, output: activity / 90, cacheWrite: activity / 70, cacheRead: activity
-                ), reportedCostUSD: hourly ? 0 : Double(scale) * 0.41),
+                ), model: "claude-opus-5-5"),
             ]
             if seed.isMultiple(of: 3) {
-                models["Fable 5.2"] = .init(tokens: TokenUsage(
+                models["Fable 5.2"] = metrics(TokenUsage(
                     input: activity / 40, output: activity / 85, cacheRead: activity / 3
-                ), reportedCostUSD: hourly ? 0 : Double(scale) * 0.23)
+                ), model: "claude-fable-5-2")
             }
             if !seed.isMultiple(of: 2) {
-                models["Haiku 5.5"] = .init(tokens: TokenUsage(
+                models["Haiku 5.5"] = metrics(TokenUsage(
                     input: activity / 150, output: activity / 270, cacheRead: activity / 28
-                ), reportedCostUSD: hourly ? 0 : Double(scale) * 0.003)
+                ), model: "claude-haiku-5-5")
             }
             return models
         }

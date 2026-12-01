@@ -19,10 +19,67 @@ struct ClaudeStatuslineSnapshotTests {
         for value in ["do-not-save", "cwd", "transcript_path", "token", "message"] { #expect(!text.contains(value)) }
         let keys = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         #expect(Set(keys.keys) == ["schemaVersion", "receivedAt", "sessionID", "claudeCodeVersion", "rateLimits"])
+        let limits = try #require(keys["rateLimits"] as? [String: Any])
+        #expect(Set(limits.keys) == ["five_hour", "seven_day"])
         for url in [f.directory, f.store.snapshotsDirectory] + files {
             let mode = try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
             #expect(mode == (url.pathExtension == "json" || url.pathExtension == "lock" ? 0o600 : 0o700))
         }
+    }
+
+    @Test func modelLimitsUseAllowlistedSourcesInPriorityOrder() throws {
+        let f = try ClaudeStatuslineFixture()
+        defer { f.cleanup() }
+        let data = Data(#"""
+        {"session_id":"synthetic-session","version":"2.1.synthetic","rate_limits":{
+          "model_scoped":[null,{"display_name":"Boolean","used_percentage":true},
+            {"display_name":"Bad\nLabel","percent":10},{"display_name":"Negative","percent":-1},
+            {"display_name":"Bad Reset","percent":1,"resets_at":false},
+            {"display_name":"  Fable  ","utilization":0}],
+          "limits":[{"kind":"weekly_scoped","is_active":true,"percent":90,"resets_at":1800003600000,
+                     "scope":{"model":{"display_name":"Opus","id":"OPUS_custom","extra":"ignore-me"}}},
+                    {"kind":"weekly_scoped","is_active":null,"percent":0,"scope":{"model":{"display_name":"Custom"}}},
+                    {"kind":"weekly_scoped","percent":10,"scope":{"model":{"display_name":"FABLE"}}},
+                    {"kind":"weekly_scoped","percent":10,"is_active":1,"scope":{"model":{"display_name":"Numeric"}}},
+                    {"kind":"weekly_scoped","percent":10,"is_active":false,"scope":{"model":{"display_name":"Inactive"}}}],
+          "seven_day_opus":{"percent":52},"seven_day_haiku":{"used_percentage":45,"resets_at":1800003600}},
+         "limits":[{"kind":"weekly_scoped","utilization":32,"resets_at":"2027-01-01T00:00:00.125Z",
+                    "scope":{"model":{"display_name":"Sonnet"}}}]}
+        """#.utf8)
+        try f.store.write(data, now: f.now)
+        let receipt = try #require(f.store.read().latest)
+        #expect(receipt.rateLimits.modelLimits == [
+            .init(id: "fable", label: "Fable", usedPercentage: 0, resetsAt: nil),
+            .init(id: "opus-custom", label: "Opus", usedPercentage: 90, resetsAt: 1_800_003_600),
+            .init(id: "custom", label: "Custom", usedPercentage: 0, resetsAt: nil),
+            .init(id: "sonnet", label: "Sonnet", usedPercentage: 32, resetsAt: 1_798_761_600.125),
+            .init(id: "haiku", label: "Haiku", usedPercentage: 45, resetsAt: 1_800_003_600)
+        ])
+        let files = try FileManager.default.contentsOfDirectory(at: f.store.snapshotsDirectory, includingPropertiesForKeys: nil)
+        let file = try #require(files.first { $0.pathExtension == "json" })
+        let persisted = try String(contentsOf: file, encoding: .utf8)
+        #expect(persisted.contains("model_limits"))
+        for field in ["ignore-me", "model_scoped", "seven_day_haiku", "display_name"] {
+            #expect(!persisted.contains(field))
+        }
+    }
+
+    @Test func capsModelLimitsAndRejectsOversizedPersistedLists() throws {
+        let f = try ClaudeStatuslineFixture()
+        defer { f.cleanup() }
+        let entries = (0..<17).map { #"{"display_name":"Model \#($0)","percent":0}"# }.joined(separator: ",")
+        let snapshot = try ClaudeStatuslineSnapshot.capture(
+            f.input(limits: #""model_scoped":[\#(entries)]"#), receivedAt: f.now
+        )
+        let limits = try #require(snapshot.rateLimits.modelLimits)
+        #expect(limits.count == 16)
+        #expect(limits.last?.id == "model-15")
+        let oversized = ClaudeStatuslineSnapshot(
+            schemaVersion: 1, receivedAt: snapshot.receivedAt, sessionID: snapshot.sessionID,
+            claudeCodeVersion: snapshot.claudeCodeVersion,
+            rateLimits: .init(fiveHour: nil, sevenDay: nil, modelLimits: limits + [limits[0]])
+        )
+        #expect(!oversized.isValid)
     }
 
     @Test func missingCorruptAndUnsupportedSchema() throws {
@@ -109,6 +166,7 @@ struct ClaudeStatuslineSnapshotTests {
         let snapshot = try JSONDecoder().decode(ClaudeStatuslineSnapshot.self, from: raw)
         #expect(snapshot.isValid)
         #expect(snapshot.resetCredits == nil)
+        #expect(snapshot.rateLimits.modelLimits == nil)
     }
 
     @Test func concurrentSessionsAndOutOfOrderWriters() async throws {

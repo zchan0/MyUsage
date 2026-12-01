@@ -171,6 +171,62 @@ struct ClaudeProviderTests {
     }
 
     @Test @MainActor
+    func modelQuotaPrefersStatuslineAndKeepsCacheOutOfDataState() async throws {
+        let f = try ClaudeStatuslineFixture()
+        defer { f.cleanup() }
+        let now = f.now
+        let cache = """
+        {"cachedUsageUtilization":{"fetchedAtMs":1800000000000,"utilization":{"seven_day_fable":{"utilization":97}}}}
+        """
+        try Data(cache.utf8).write(to: f.accountURL)
+        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [],
+                                      accountURL: f.accountURL, now: { now })
+        #expect(provider.dataState == .notConnected)
+        #expect(provider.snapshot?.weeklyByModel.map(\.percent) == [97])
+        try f.bridge.enable()
+        await provider.refresh()
+        #expect(provider.dataState == .waiting)
+        #expect(provider.snapshot?.weeklyByModel.map(\.percent) == [97])
+        let cachedSnapshot = try #require(provider.snapshot)
+        let metrics = CapacityFocus.metrics(providerKind: .claude, snapshot: cachedSnapshot, now: now)
+        #expect(metrics.map(\.label) == ["Fable only"])
+        try f.store.write(f.input(limits: """
+        "model_scoped":[{"display_name":"Sonnet","percent":50},
+                        {"display_name":"Opus","percent":50},
+                        {"display_name":"Fable","percent":0,"resets_at":1800000060}]
+        """), now: now)
+        await provider.refresh()
+        #expect(provider.dataState == .valid)
+        #expect(provider.snapshot?.weeklyByModel.map(\.id) == ["opus", "sonnet", "fable"])
+        #expect(provider.snapshot?.weeklyByModel.map(\.percent) == [50, 50, 0])
+        #expect(provider.snapshot?.lastRefreshed == now)
+        let afterReset = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [],
+                                        accountURL: f.accountURL, now: { now.addingTimeInterval(60) })
+        #expect(afterReset.dataState == .stale)
+        #expect(afterReset.snapshot?.weeklyByModel.map(\.id) == ["opus", "sonnet"])
+
+        try Data(cache.replacingOccurrences(of: "1800000000000", with: "1799996300000").utf8)
+            .write(to: f.accountURL)
+        try f.store.write(f.input(), now: now.addingTimeInterval(1))
+        await provider.refresh()
+        #expect(provider.dataState == .valid)
+        #expect(provider.snapshot?.weeklyByModel.isEmpty == true)
+    }
+
+    @Test @MainActor
+    func expiredStatuslineModelQuotaFallsBackToFreshCache() throws {
+        let f = try ClaudeStatuslineFixture()
+        defer { f.cleanup() }
+        let receipt = try ClaudeStatuslineSnapshot.capture(
+            f.input(limits: #""seven_day_fable":{"percent":99,"resets_at":1800000000}"#), receivedAt: f.now
+        )
+        let cache = ClaudeLocalCachedLimits(fetchedAt: f.now, limits: [
+            .init(id: "fable", label: "Fable", usedPercentage: 12, resetsAt: nil)
+        ])
+        #expect(ClaudeProvider.mapToSnapshot(receipt, cachedLimits: cache, now: f.now).weeklyByModel.map(\.percent) == [12])
+    }
+
+    @Test @MainActor
     func localResetNotifiesMenuBarWithoutRefreshing() async throws {
         let f = try ClaudeStatuslineFixture()
         defer { f.cleanup() }
@@ -194,6 +250,30 @@ struct ClaudeProviderTests {
         #expect(provider.dataState == .stale)
     }
 
+    @Test @MainActor
+    func cacheExpiryInvalidatesSnapshotWithoutReceiptOrRefresh() async throws {
+        let f = try ClaudeStatuslineFixture()
+        defer { f.cleanup() }
+        let fetchedAt = Date.now.addingTimeInterval(0.75 - ClaudeLocalCachedLimits.maxAge).timeIntervalSince1970 * 1000
+        try Data("""
+        {"cachedUsageUtilization":{"fetchedAtMs":\(fetchedAt),"utilization":{"seven_day_fable":{"utilization":97}}}}
+        """.utf8).write(to: f.accountURL)
+        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [], accountURL: f.accountURL)
+        let invalidations = InvalidationCounter()
+        withObservationTracking {
+            #expect(provider.snapshot?.weeklyByModel.map(\.id) == ["fable"])
+        } onChange: {
+            Task { await invalidations.record() }
+        }
+        let deadline = Date.now.addingTimeInterval(4)
+        while await invalidations.count == 0 && Date.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await invalidations.count == 1)
+        #expect(provider.snapshot?.weeklyByModel.isEmpty == true)
+        #expect(provider.dataState == .notConnected)
+    }
+
     private actor InvalidationCounter {
         private(set) var count = 0
         func record() { count += 1 }
@@ -214,22 +294,32 @@ struct ClaudeProviderTests {
     }
 
     @Test @MainActor
-    func localUsageScanPopulatesReportedCostsAndTokensWithoutAccountIdentity() async throws {
+    func localUsageScanPopulatesReportedAndEstimatedCostsWithoutAccountIdentity() async throws {
         let f = try ClaudeStatuslineFixture()
         defer { f.cleanup() }
         let date = Date.now
         let logs = f.root.appendingPathComponent("synthetic-logs")
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
-        let rows = (0..<3).map { i in
+        let rows = (0..<2).map { i in
             let timestamp = ISO8601DateFormatter().string(from: date.addingTimeInterval(Double(-86400 * i)))
             return """
             {"type":"assistant","timestamp":"\(timestamp)","costUSD":2,"message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":1}}}
             """
-        }.joined(separator: "\n")
-        try Data(rows.utf8).write(to: logs.appendingPathComponent("session.jsonl"))
-        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [logs], accountURL: f.accountURL)
+        }
+        let timestamp = ISO8601DateFormatter().string(from: date)
+        let estimatedRow = """
+        {"type":"assistant","timestamp":"\(timestamp)","message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":1}}}
+        """
+        let transcript = (rows + [estimatedRow]).joined(separator: "\n")
+        try Data(transcript.utf8).write(to: logs.appendingPathComponent("session.jsonl"))
+        let pricing = ModelPricingCatalog(tables: [.anthropic: [
+            "claude-sonnet-4-5": .init(inputPerMillion: 30, outputPerMillion: 200)
+        ]])
+        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [logs],
+                                      accountURL: f.accountURL, pricingProvider: { pricing })
         await provider.refresh(trigger: .manual)
-        #expect(provider.snapshot?.localUsage?.summary30d.reportedCostUSD == 6)
+        #expect(provider.snapshot?.localUsage?.summary30d.reportedCostUSD == 4)
+        #expect(provider.snapshot?.localUsage?.summary30d.estimatedCostUSD == 0.0005)
         #expect(provider.snapshot?.localUsage?.summary30d.totalTokens == 33)
         #expect(provider.snapshot?.email == nil)
         #expect(provider.snapshot?.planName == nil)
