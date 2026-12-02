@@ -6,6 +6,56 @@ All notable changes are listed here. Each release section is bilingual
 The English half of each section is what GitHub's Release page shows;
 the 中文 half lives here only.
 
+## v0.22.2 — 2026-12-01
+
+### Added
+- **Claude model-scoped weekly quota support (such as Fable).** Extended
+  `ClaudeStatuslineSnapshot` (schema v1 backward-compatible) to allowlist
+  model-scoped weekly limits (`model_scoped`, `weekly_scoped` entries in
+  `limits`, and `seven_day_{fable,opus,sonnet,haiku}`), with a read-only
+  fallback to Claude Code's local `~/.claude.json` `cachedUsageUtilization`
+  cache (account-matched with a 1-hour TTL, zero credential or network access).
+  Active model caps flow into `Fable only` runway bars, menu-bar worst usage,
+  automatic reset expiry, and valid-only notifications.
+- **Antigravity CLI transcript discovery.** `AntigravityLogParser` now scans
+  `~/.gemini/antigravity-cli/brain` (honoring `ANTIGRAVITY_CLI_CONFIG_DIR`) and
+  `~/.gemini/antigravity-ide/brain` alongside `~/.gemini/antigravity/brain`,
+  recovering missing recent CLI usage and costs without double-counting chunks.
+
+### Fixed
+- **Accurate Claude & Codex local cost and token accounting.** Deduplicated
+  Claude Code's streamed `assistant` JSONL blocks by `(message.id, requestId)`
+  across files, dropped undated session-exit `cost-state` checkpoints that
+  distorted daily charts, and switched Claude turns without native `costUSD` to
+  per-turn `ModelPricingCatalog` estimates (matching Codex and Antigravity).
+  Fixed Codex double-counting `reasoning_output_tokens` and duplicate
+  `token_count` events, and summed reported + estimated costs consistently in
+  `LocalUsageReport`.
+- **Linear cost sparkbars & cleaner model breakdown.** Scaled usage chart bars
+  linearly by daily/hourly `costUSD` whenever cost data is available (with
+  matching cost-share bars and `30-day cost` / `Today cost` captions), removed
+  the ambiguous per-model bare cache-hit `%` column (keeping the clear header
+  cache-hit readout with tooltip), and showed `—` for unpriced models.
+
+### 中文
+
+- **支持 Claude 模型级周限额（如 Fable）纯本地双源展示**：在 schema v1 下向后兼容扩展
+  `ClaudeStatuslineSnapshot` 白名单接收模型周限额（`model_scoped`、`limits` 中的
+  `weekly_scoped` 以及 `seven_day_{fable,opus,sonnet,haiku}`），并新增对 Claude Code
+  本地 `~/.claude.json` 中 `cachedUsageUtilization` 的只读回退（校验账号 UUID 且保留 1 小时
+  TTL，全程不碰凭据、不发起网络请求），完整接入 `Fable only` 进度条、自动过期调度、菜单栏与通知。
+- **补全 Antigravity CLI 日志扫描目录**：`AntigravityLogParser` 现同时扫描
+  `~/.gemini/antigravity/brain`、`~/.gemini/antigravity-cli/brain`（兼容
+  `ANTIGRAVITY_CLI_CONFIG_DIR`）与 `~/.gemini/antigravity-ide/brain`，补回最近几天在
+  Antigravity CLI 中的用量与费用。
+- **修复 Claude 与 Codex 本地费用和 Token 计数失真**：Claude 按 `(message.id, requestId)`
+  去重流式分块与跨文件副本，移除跨天错位的 `cost-state` 归因，改用逐轮
+  `ModelPricingCatalog` 估算（单轮自带 `costUSD` 时优先采用）；同步修复 Codex 重复计入
+  `reasoning_output_tokens` 与重复 `token_count` 事件，并统一混合上报/估算口径确保总价与各日之和严格一致。
+- **线性费用柱状图与更简洁的模型明细**：存在费用数据时，柱状图高度直接按每日/每小时 `costUSD`
+  线性比例绘制（同步更新 `30-day cost` / `Today cost` 标注与模型费用占比条）；移除模型行中易误解的独立
+  `xx%` 列，统一在顶部展示总体缓存命中率与悬停说明。
+
 ## v0.22.1 — 2026-11-28
 
 ### Changed
