@@ -13,9 +13,9 @@
 	<key>CFBundleName</key>
 	<string>MyUsage</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.22.2</string>
+	<string>0.23.0</string>
 	<key>CFBundleVersion</key>
-	<string>53</string>
+	<string>54</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>

@@ -6,6 +6,60 @@ All notable changes are listed here. Each release section is bilingual
 The English half of each section is what GitHub's Release page shows;
 the 中文 half lives here only.
 
+## v0.23.0 — 2026-12-08
+
+### Added
+- **Claude Code manual-only OAuth refresh with fail-closed Network Guard.**
+  `ClaudeProvider` now fetches live 5-hour, 7-day, model-scoped weekly limits,
+  and reset-credit grants on explicit manual refresh via Claude Code's local
+  Keychain / `.credentials.json` OAuth credentials (no Keychain prompt storms,
+  with escalating 429 cooldowns). Automatic background refreshes never contact
+  Anthropic. Before sending any authenticated request, a fail-closed,
+  unauthenticated `api.anthropic.com/cdn-cgi/trace` preflight checks that
+  traffic routes through an allowed country region (configurable in
+  **Settings → Providers**).
+- **Antigravity Desktop 2.34+ env CSRF & `agy -p /usage` fallback.**
+  `ProcessHelper` now reads `ANTIGRAVITY_SERVER_CSRF_TOKEN` from same-user
+  `language_server` processes via Darwin `KERN_PROCARGS2` for Desktop 2.34+/2.38+
+  local RPC. When Desktop RPC is unavailable (such as `agy 1.2.2+` or headless
+  `agy acp` workflows), `AntigravityProvider` falls back to
+  `agy -p /usage --output-format json` (version-gated `>= 1.1.11`, browser-popup
+  stubbed, 15-minute cooldown on automatic refreshes).
+- **Persistent local quota caches.** Both Claude and Antigravity save their
+  last fetched quota snapshot to private `0600` local cache files (zero tokens
+  or credentials stored) so bars appear immediately on relaunch.
+
+### Changed
+- **No more 15-minute stale hiding.** Quota progress bars for Claude and
+  Antigravity remain visible indefinitely after refresh instead of disappearing
+  after 15 minutes; the popover footer shows each provider's actual last refresh
+  timestamp, and `LimitNotifier` skips expired windows so stale bars never
+  trigger false alerts.
+- **Simplified Settings → Providers.** Removed Statusline integration strips
+  from Settings in favor of Claude's inline **Network Guard** controls while
+  keeping `--claude-statusline` and `--antigravity-statusline` CLI flags
+  backward-compatible for existing shell hooks.
+
+### 中文
+
+- **Claude Code 手动 OAuth 刷新与 Fail-Closed 地区预检（Network Guard）**：
+  `ClaudeProvider` 现支持在手动点击刷新时无弹窗读取本机 Claude Code Keychain /
+  `.credentials.json` 凭据并拉取实时 5h、7d、模型级周限额与重置额度（内置 429 阶梯冷却）；
+  后台定时刷新**绝不**静默访问 Anthropic。每次带凭据请求前，先向
+  `api.anthropic.com/cdn-cgi/trace` 发起无凭据预检，确认当前代理节点地区处于允许白名单内
+  （可在 **Settings → Providers** 配置）才会发出请求，失败或命中非白名单地区立即拦截并保留现有进度条。
+- **Antigravity 桌面端 2.34+ 环境变量 CSRF 与 `agy -p /usage` 回退**：
+  `ProcessHelper` 新增同 UID 进程的 Darwin `KERN_PROCARGS2` 读取，支持从环境变量提取
+  `ANTIGRAVITY_SERVER_CSRF_TOKEN` 修复 2.34+/2.38+ 桌面端本地 RPC；当桌面端 RPC 不可用时
+  （如 `agy 1.2.2+` 或 `agy acp` 场景），自动回退到 `agy -p /usage --output-format json`
+  （要求 `agy >= 1.1.11`、防弹窗 stub、自动轮询 15 分钟冷却）。
+- **本地私有额度缓存持久化**：Claude 与 Antigravity 均将最近一次成功拉取的额度快照写入本机
+  `0600` 缓存（不含任何凭据），重启应用即可直接展示进度条。
+- **取消 15 分钟过期隐藏进度条 & 精简 Settings**：不再在 15 分钟后隐藏 Claude / Antigravity
+  进度条，弹窗底栏按当前 Provider 展示真实上次刷新时间，通知器自动忽略已过重置时间的窗口；
+  Settings → Providers 移除 Statusline 配置条并替换为 Claude 地区预检控制项（继续保留
+  `--claude-statusline` / `--antigravity-statusline` 命令行兼容）。
+
 ## v0.22.2 — 2026-12-01
 
 ### Added
