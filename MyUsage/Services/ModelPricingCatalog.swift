@@ -582,6 +582,11 @@ actor ModelPricingStore {
         return .bundledFallback
     }
 
+    func localCatalog() -> ModelPricingCatalog {
+        loadDiskCacheIfNeeded()
+        return cachedSnapshot.map { ModelPricingCatalog.bundledFallback.merging($0.catalog) } ?? .bundledFallback
+    }
+
     private func loadDiskCacheIfNeeded() {
         guard !loadedFromDisk else { return }
         loadedFromDisk = true

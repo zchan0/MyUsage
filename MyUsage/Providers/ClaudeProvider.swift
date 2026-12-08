@@ -1,106 +1,103 @@
 import Foundation
 import os
 
-/// Claude quota comes from local statusline receipts and the CLI's model quota cache.
 @Observable
 @MainActor
 final class ClaudeProvider: BuiltinUsageProvider {
-    typealias DataState = StatuslineDataState
-
     let kind = ProviderKind.claude
-    var isAvailable: Bool { connected || receipt != nil }
+    var isAvailable: Bool {
+        localAccount != nil || oauthSnapshot != nil || receipt != nil || localUsage != nil || hasLocalInstallation()
+    }
     var isEnabled = true
     private(set) var isLoading = false
-    private(set) var receipt: ClaudeStatuslineSnapshot?
+    private(set) var error: String?
     private(set) var localAccount: ClaudeLocalAccount?
-    private(set) var cachedLimits: ClaudeLocalCachedLimits?
-    private var readIssue: String?
-    private var connected = false
-    private(set) var bridgeState: StatuslineBridgeState = .notInstalled
+    private(set) var lastPreflight: ClaudeNetworkPreflight.Result?
+    private(set) var preflightFailed = false
+
+    private var guardSettings: ClaudeNetworkGuardSettings
+    private var oauthSnapshot: UsageSnapshot?
+    private var receipt: ClaudeStatuslineSnapshot?
     private var localUsage: LocalUsageReport?
-    private var timeRevision = 0
-    @ObservationIgnored private var transitionTask: Task<Void, Never>?
+    private var lastLocalScanAt: Date?
+    private var hasFreshQuota = false
+    private var rateLimit = ClaudeOAuthRateLimitGate()
+
+    private let defaults: UserDefaults
     private let store: ClaudeStatuslineStore
-    let bridge: ClaudeStatuslineBridge
+    private let cache: ClaudeQuotaCacheStore
+    private let client: ClaudeOAuthClient
+    private let makeSession: @Sendable () -> URLSession
     private let logRoots: [URL]
     private let accountURL: URL
+    private let hasLocalInstallation: @Sendable () -> Bool
     private let now: @Sendable () -> Date
     private let pricingProvider: @Sendable () async -> ModelPricingCatalog
 
-    /// An age policy for local receipts, never a claim about server freshness.
-    nonisolated static let staleAfter: TimeInterval = 15 * 60
-
     init(
         directory: URL = ClaudeStatuslineStore.defaultDirectory,
-        bridge: ClaudeStatuslineBridge? = nil,
+        cacheDirectory: URL? = nil,
         logRoots: [URL]? = nil,
         accountURL: URL = ClaudeLocalAccount.defaultURL(),
         now: @escaping @Sendable () -> Date = { .now },
-        pricingProvider: (@Sendable () async -> ModelPricingCatalog)? = nil
+        pricingProvider: (@Sendable () async -> ModelPricingCatalog)? = nil,
+        defaults: UserDefaults = .standard,
+        client: ClaudeOAuthClient = ClaudeOAuthClient(),
+        makeSession: @escaping @Sendable () -> URLSession = { ClaudeOAuthClient.makeSession() },
+        hasLocalInstallation: (@Sendable () -> Bool)? = nil
     ) {
+        self.defaults = defaults
+        self.guardSettings = ClaudeNetworkGuardSettings(defaults: defaults)
         self.store = ClaudeStatuslineStore(directory: directory)
-        self.bridge = bridge ?? ClaudeStatuslineBridge(directory: directory)
+        self.cache = ClaudeQuotaCacheStore(directory: cacheDirectory ?? directory.deletingLastPathComponent())
+        self.client = client
+        self.makeSession = makeSession
         self.logRoots = logRoots ?? ClaudeLogParser.defaultRoots()
         self.accountURL = accountURL
+        self.hasLocalInstallation = hasLocalInstallation ?? {
+            let configDirectory = ClaudeOAuthClient.configDirectory()
+            let fileManager = FileManager.default
+            var isDirectory: ObjCBool = false
+            return fileManager.fileExists(atPath: accountURL.path)
+                || (fileManager.fileExists(atPath: configDirectory.path, isDirectory: &isDirectory)
+                    && isDirectory.boolValue)
+        }
         self.now = now
-        self.pricingProvider = pricingProvider ?? { await ModelPricingStore.shared.catalog() }
+        self.pricingProvider = pricingProvider ?? { await ModelPricingStore.shared.localCatalog() }
         readLocalQuota()
     }
 
-    var dataState: DataState {
-        _ = timeRevision
-        if readIssue != nil { return .invalid }
-        guard connected else { return .notConnected }
-        guard let receipt else { return .waiting }
-        let pooledResets = [receipt.rateLimits.fiveHour?.resetsAt, receipt.rateLimits.sevenDay?.resetsAt].compactMap { $0 }
-        let modelLimits = receipt.rateLimits.modelLimits ?? []
-        guard !pooledResets.isEmpty || !modelLimits.isEmpty else { return .waiting }
-        let date = now().timeIntervalSince1970
-        let age = date - receipt.receivedAt
-        let resets = pooledResets + modelLimits.compactMap(\.resetsAt)
-        if age < -60 || age > Self.staleAfter || resets.contains(where: { $0 <= date }) {
-            return .stale
-        }
-        return .valid
-    }
-
-    var statuslineIssue: String? { readIssue }
-
-    var stateLabel: String {
-        switch dataState {
-        case .notConnected: "Statusline not connected"
-        case .waiting: "Waiting for first quota data"
-        case .valid: "Local statusline snapshot"
-        case .stale: "Old statusline snapshot"
-        case .invalid: "Statusline data unavailable"
+    var networkGuardEnabled: Bool {
+        get { guardSettings.isEnabled }
+        set {
+            guardSettings.isEnabled = newValue
+            guardSettings.save(to: defaults)
         }
     }
 
-    var sourceMessage: String {
-        var message = stateLabel + ". "
-        if let receipt {
-            let date = Date(timeIntervalSince1970: receipt.receivedAt)
-            message += "Received locally \(date.formatted(date: .abbreviated, time: .standard)). "
+    var allowedRegionsText: String {
+        get { guardSettings.allowedRegionsRaw }
+        set {
+            guardSettings.allowedRegionsRaw = newValue
+            guardSettings.save(to: defaults)
         }
-        if let readIssue { message += readIssue + " " }
-        switch dataState {
-        case .notConnected: message += "Enable in Settings → Providers. "
-        case .waiting: message += "Rate limits appear only for eligible subscriptions after the first API response. "
-        case .stale: message += "No new quota data; expired windows are hidden. "
-        case .valid, .invalid: break
-        }
-        message += "Server sample time is not provided. Refreshing quota reads local files only."
-        return message
     }
 
-    var error: String? {
-        dataState == .valid ? nil : sourceMessage
-    }
+    var isNotificationEligible: Bool { isEnabled && hasFreshQuota && error == nil }
 
-    /// Re-evaluate resets at read time so an expired window cannot remain a current limit.
     var snapshot: UsageSnapshot? {
-        _ = timeRevision
-        var result = Self.mapToSnapshot(receipt, cachedLimits: cachedLimits, now: now())
+        let quota = oauthSnapshot ?? receipt.map { Self.mapToSnapshot($0, now: now()) }
+        guard quota != nil || localUsage != nil else { return nil }
+        var result = quota ?? UsageSnapshot()
+        if let inventory = result.resetCredits {
+            let date = now()
+            let active = inventory.availableCredits.filter { $0.expiresAt.map { $0 > date } ?? true }
+            result.resetCredits = active.isEmpty ? nil : ResetCreditInventory(
+                reportedAvailableCount: active.reduce(0) { $0 + $1.count },
+                availableCredits: active, fetchedAt: inventory.fetchedAt
+            )
+        }
+        if quota == nil, let lastLocalScanAt { result.lastRefreshed = lastLocalScanAt }
         result.localUsage = localUsage
         return result
     }
@@ -111,84 +108,116 @@ final class ClaudeProvider: BuiltinUsageProvider {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+
         readLocalQuota()
-        let roots = logRoots
-        let date = now()
-        let fetchPricing = pricingProvider
-        localUsage = await Task.detached(priority: .utility) {
-            let pricing: ModelPricingCatalog = roots.isEmpty ? .bundledFallback : await fetchPricing()
-            return ClaudeLogParser.scanLocalUsage(roots: roots, now: date, pricing: pricing)
-        }.value
+        let scanDate = now()
+        async let report = Self.scanLocalUsage(roots: logRoots, date: scanDate, pricingProvider: pricingProvider)
+        if trigger == .manual, !Task.isCancelled {
+            await refreshOAuth()
+        }
+
+        let scanned = await report
+        localUsage = scanned.summary30d.totalTokens > 0 ? scanned : nil
+        lastLocalScanAt = scanDate
+    }
+
+    @concurrent
+    private nonisolated static func scanLocalUsage(
+        roots: [URL], date: Date, pricingProvider: @Sendable () async -> ModelPricingCatalog
+    ) async -> LocalUsageReport {
+        let pricing: ModelPricingCatalog = roots.isEmpty ? .bundledFallback : await pricingProvider()
+        return ClaudeLogParser.scanLocalUsage(roots: roots, now: date, pricing: pricing)
     }
 
     private func readLocalQuota() {
-        defer { scheduleTimeTransition() }
-        let profile = ClaudeLocalAccount.readProfileAndLimits(from: accountURL)
-        localAccount = profile.account
-        cachedLimits = profile.cachedLimits
-        let state = bridge.integrationState
-        bridgeState = state
-        connected = (state == .installed || state == .appMoved)
-        readIssue = state == .modifiedExternally
-            ? "The configured statusline no longer matches MyUsage. Your configuration was preserved." : nil
+        localAccount = ClaudeLocalAccount.read(from: accountURL)
+        if oauthSnapshot == nil { oauthSnapshot = cache.load() }
+        if oauthSnapshot == nil, let latest = (try? store.read())?.latest { receipt = latest }
+    }
+
+    private func refreshOAuth() async {
+        hasFreshQuota = false
+        if let retry = rateLimit.retryDate(now: now()) {
+            error = Self.cooldownMessage(retry)
+            return
+        }
+
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        if networkGuardEnabled {
+            let allowed = ClaudeNetworkGuardSettings.normalizeRegions(allowedRegionsText)
+            do {
+                let result = try await ClaudeNetworkPreflight.check(using: session, allowedRegions: allowed, now: now, send: client.send)
+                lastPreflight = result
+                preflightFailed = false
+                guard result.allowed else {
+                    error = result.blockedMessage
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                lastPreflight = nil
+                preflightFailed = true
+                self.error = ClaudeNetworkPreflight.failureMessage
+                return
+            }
+        }
+
+        guard !Task.isCancelled else { return }
+        guard let credentials = await client.loadCredentials() else {
+            error = ClaudeOAuthClient.FetchError.credentialsMissing.localizedDescription
+            return
+        }
+        guard !Task.isCancelled else { return }
+        if let expiresAt = credentials.expiresAt, expiresAt <= now().timeIntervalSince1970 * 1000 {
+            error = ClaudeOAuthClient.FetchError.tokenExpired.localizedDescription
+            return
+        }
+
         do {
-            let read = try store.read()
-            receipt = read.latest
-            if read.hasInvalidFiles { readIssue = "Some local snapshots are damaged or unsupported." }
+            let response = try await client.fetch(using: session, credentials: credentials)
+            let date = now()
+            switch response.status {
+            case 200:
+                rateLimit.recordSuccess()
+                let snapshot = try ClaudeOAuthClient.decodeUsage(response.data, planName: credentials.planName, now: date)
+                oauthSnapshot = snapshot
+                receipt = nil
+                hasFreshQuota = true
+                error = nil
+                do {
+                    try cache.save(snapshot)
+                } catch {
+                    Logger.claude.error("Could not save the Claude quota cache.")
+                }
+            case 401, 403:
+                error = ClaudeOAuthClient.FetchError.unauthorized.localizedDescription
+            case 429:
+                error = Self.cooldownMessage(rateLimit.recordRateLimit(retryAfter: response.retryAfter, now: date))
+            default:
+                throw ClaudeOAuthClient.FetchError.http(response.status)
+            }
         } catch {
-            receipt = nil
-            readIssue = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            self.error = (error as? ClaudeOAuthClient.FetchError ?? .network).localizedDescription
         }
     }
 
-    /// Expire UI/menu-bar values even with automatic polling disabled. This only advances local state.
-    private func scheduleTimeTransition() {
-        transitionTask?.cancel()
-        let date = now().timeIntervalSince1970
-        var boundaries: [Double] = []
-        if let receipt {
-            boundaries = [receipt.rateLimits.fiveHour?.resetsAt, receipt.rateLimits.sevenDay?.resetsAt,
-                          receipt.receivedAt + Self.staleAfter + 0.01, receipt.receivedAt - 60].compactMap { $0 }
-            boundaries += receipt.rateLimits.modelLimits?.compactMap(\.resetsAt) ?? []
-            boundaries += receipt.resetCredits?.compactMap(\.endsAt) ?? []
-        }
-        if let cachedLimits {
-            let fetchedAt = cachedLimits.fetchedAt.timeIntervalSince1970
-            boundaries += [fetchedAt + ClaudeLocalCachedLimits.maxAge + 0.01, fetchedAt - 60]
-            boundaries += cachedLimits.limits.compactMap(\.resetsAt)
-        }
-        guard let next = boundaries.filter({ $0 > date }).min() else { return }
-        transitionTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(next - date)) } catch { return }
-            guard let self else { return }
-            self.timeRevision += 1
-            self.scheduleTimeTransition()
-        }
+    private static func cooldownMessage(_ retry: Date) -> String {
+        "Rate limited by Claude. Try again after \(retry.formatted(date: .omitted, time: .shortened))."
     }
-
-    deinit { transitionTask?.cancel() }
 
     nonisolated static func mapToSnapshot(_ receipt: ClaudeStatuslineSnapshot, now: Date = .now) -> UsageSnapshot {
-        mapToSnapshot(receipt, cachedLimits: nil, now: now)
-    }
-
-    nonisolated static func mapToSnapshot(
-        _ receipt: ClaudeStatuslineSnapshot?, cachedLimits: ClaudeLocalCachedLimits? = nil, now: Date = .now
-    ) -> UsageSnapshot {
-        let timestamp = now.timeIntervalSince1970
         func window(_ value: ClaudeStatuslineSnapshot.Window?, duration: TimeInterval) -> UsageWindow? {
-            guard let value, value.isValid, value.resetsAt > timestamp else { return nil }
+            guard let value, value.isValid else { return nil }
             return UsageWindow(percentUsed: value.usedPercentage,
                                resetsAt: Date(timeIntervalSince1970: value.resetsAt), windowDuration: duration)
         }
         var snapshot = UsageSnapshot()
-        snapshot.sessionUsage = window(receipt?.rateLimits.fiveHour, duration: 5 * 3600)
-        snapshot.weeklyUsage = window(receipt?.rateLimits.sevenDay, duration: 7 * 86400)
-        if let receipt { snapshot.lastRefreshed = Date(timeIntervalSince1970: receipt.receivedAt) }
-        let statuslineLimits = receipt?.rateLimits.modelLimits?.filter { limit in
-            limit.isValid && (limit.resetsAt.map { $0 > timestamp } ?? true)
-        } ?? []
-        let limits = statuslineLimits.isEmpty ? (cachedLimits?.activeLimits(at: now) ?? []) : statuslineLimits
+        snapshot.sessionUsage = window(receipt.rateLimits.fiveHour, duration: 5 * 3600)
+        snapshot.weeklyUsage = window(receipt.rateLimits.sevenDay, duration: 7 * 86400)
+        snapshot.lastRefreshed = Date(timeIntervalSince1970: receipt.receivedAt)
+        let limits = receipt.rateLimits.modelLimits?.filter(\.isValid) ?? []
         snapshot.weeklyByModel = limits.map { limit in
             WeeklyModelUsage(id: limit.id, label: limit.label, percent: limit.usedPercentage,
                              resetsAt: limit.resetsAt.map { Date(timeIntervalSince1970: $0) }, scope: .model)
@@ -197,7 +226,7 @@ final class ClaudeProvider: BuiltinUsageProvider {
             if left.label != right.label { return left.label < right.label }
             return left.id < right.id
         }
-        if let grants = receipt?.resetCredits {
+        if let grants = receipt.resetCredits {
             let active = grants.filter { grant in
                 grant.isValid && grant.resetsLeft > 0 && grant.usableNow != false
                     && (grant.endsAt.map { $0 > now.timeIntervalSince1970 } ?? true)
@@ -225,7 +254,6 @@ final class ClaudeProvider: BuiltinUsageProvider {
                 )
             }
         }
-        // Keep cached profile details separate from the quota receipt.
         return snapshot
     }
 }

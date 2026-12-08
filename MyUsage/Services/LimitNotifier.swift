@@ -158,8 +158,7 @@ final class LimitNotifier {
 
     /// Compose `LimitObservation`s out of every enabled provider's snapshot.
     /// MainActor-isolated because UsageProvider properties (kind, isEnabled,
-    /// snapshot) are themselves MainActor-only. Claude requires a valid local
-    /// receipt; a retained snapshot alone does not establish notification eligibility.
+    /// snapshot) are themselves MainActor-only.
     ///
     static func observations(
         from providers: [any UsageProvider]
@@ -168,7 +167,7 @@ final class LimitNotifier {
     }
 
     static func observations(
-        from provider: any UsageProvider
+        from provider: any UsageProvider, now: Date = .now
     ) -> [LimitObservation] {
         if let gateway = provider as? GatewayProvider {
             guard gateway.isEnabled, gateway.snapshot.summary.issue == nil,
@@ -180,18 +179,22 @@ final class LimitNotifier {
         }
         guard let provider = provider as? any BuiltinUsageProvider else { return [] }
         if provider.kind == .claude {
-            guard let claude = provider as? ClaudeProvider, claude.dataState == .valid else { return [] }
+            guard let claude = provider as? ClaudeProvider, claude.isNotificationEligible else { return [] }
         }
-        if let antigravity = provider as? AntigravityProvider, !antigravity.isNotificationEligible {
-            return []
+        if provider.kind == .antigravity {
+            guard let antigravity = provider as? AntigravityProvider, antigravity.isNotificationEligible else { return [] }
         }
         guard provider.isEnabled, let snap = provider.snapshot else { return [] }
         let display = provider.kind.displayName
         let kindRaw = provider.kind.rawValue
         let accountLabel: String? = nil
         var rows: [LimitObservation] = []
+        func isCurrent(_ reset: Date?) -> Bool {
+            guard provider.kind == .claude || provider.kind == .antigravity else { return true }
+            return reset.map { $0 > now } ?? true
+        }
 
-        if let session = snap.sessionUsage {
+        if let session = snap.sessionUsage, isCurrent(session.resetsAt) {
             rows.append(.init(
                 id: "\(kindRaw).session",
                 providerName: display,
@@ -201,7 +204,7 @@ final class LimitNotifier {
                 resetCountdown: session.resetCountdown
             ))
         }
-        if let weekly = snap.weeklyUsage {
+        if let weekly = snap.weeklyUsage, isCurrent(weekly.resetsAt) {
             rows.append(.init(
                 id: "\(kindRaw).weekly",
                 providerName: display,
@@ -211,7 +214,7 @@ final class LimitNotifier {
                 resetCountdown: weekly.resetCountdown
             ))
         }
-        for row in snap.weeklyByModel where row.scope == .model {
+        for row in snap.weeklyByModel where row.scope == .model && isCurrent(row.resetsAt) {
             let window = UsageWindow(percentUsed: row.percent, resetsAt: row.resetsAt, windowDuration: 7 * 86400)
             rows.append(.init(
                 id: "\(kindRaw).weekly.\(row.id)",
@@ -242,7 +245,7 @@ final class LimitNotifier {
                 resetCountdown: nil
             ))
         }
-        for quota in snap.modelQuotas {
+        for quota in snap.modelQuotas where isCurrent(quota.resetsAt) {
             rows.append(.init(
                 id: "\(kindRaw).model.\(quota.stableKey)",
                 providerName: display,

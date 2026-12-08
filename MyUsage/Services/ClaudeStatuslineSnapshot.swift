@@ -197,7 +197,7 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
         return ModelLimit.collect(direct + structured + flat)
     }
 
-    private static func parseGrant(_ fields: [String: Any]) -> ResetCreditGrant? {
+    static func parseGrant(_ fields: [String: Any]) -> ResetCreditGrant? {
         func field(_ keys: String...) -> Any? {
             for key in keys {
                 if let value = fields[key], !(value is NSNull) { return value }
@@ -255,17 +255,19 @@ enum ClaudeStatuslineError: LocalizedError {
 
 /// Private files, same-directory atomic replacement, and cross-process serialization.
 enum ClaudePrivateFiles {
-    static func directory(_ url: URL) throws {
+    static func directory(_ url: URL, excludeFromBackup: Bool = true) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == getuid() else { throw ClaudeStatuslineError.unsafePath }
         guard chmod(url.path, 0o700) == 0 else { throw ClaudeStatuslineError.io }
-        var excluded = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try excluded.setResourceValues(values)
+        if excludeFromBackup {
+            var excluded = url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try excluded.setResourceValues(values)
+        }
     }
 
     static func read(_ url: URL) throws -> Data {

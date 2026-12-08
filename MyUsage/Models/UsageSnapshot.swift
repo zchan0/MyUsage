@@ -1,7 +1,7 @@
 import Foundation
 
 /// A single usage window (e.g., 5h session or 7d weekly).
-struct UsageWindow: Sendable {
+struct UsageWindow: Codable, Sendable {
     /// Percentage used (0–100).
     let percentUsed: Double
     /// When this window resets.
@@ -157,12 +157,12 @@ struct UsageWindow: Sendable {
 /// as well as product-scoped weekly caps such as Daily Routines. They share
 /// the same visual treatment, but remain distinct from the account-wide
 /// weekly limit.
-struct WeeklyModelUsage: Sendable, Equatable, Identifiable {
+struct WeeklyModelUsage: Codable, Sendable, Equatable, Identifiable {
     /// What the cap is attached to. A plan can report product caps (Daily
     /// Routines, OAuth apps) while reporting no per-model caps at all, so
     /// "are there model rows?" cannot be answered by a non-empty list — it
     /// decides whether the UI needs an estimated per-model breakdown instead.
-    enum Scope: Sendable, Equatable {
+    enum Scope: Codable, Sendable, Equatable {
         case model
         case product
     }
@@ -189,7 +189,7 @@ struct WeeklyModelUsage: Sendable, Equatable, Identifiable {
 }
 
 /// Per-model or grouped-bucket quota info (used by Antigravity).
-struct ModelQuota: Identifiable, Sendable, Equatable {
+struct ModelQuota: Codable, Identifiable, Sendable, Equatable {
     let id: UUID
     /// Display label, e.g., "Claude Sonnet 4.5" or "Gemini Models · 7d".
     let label: String
@@ -261,7 +261,7 @@ struct CreditInfo: Sendable {
 }
 
 /// One available rate-limit reset grant. The provider's ID identifies the row in SwiftUI.
-struct ResetCredit: Identifiable, Sendable, Equatable {
+struct ResetCredit: Codable, Identifiable, Sendable, Equatable {
     let id: String
     let label: String?
     let count: Int
@@ -279,7 +279,7 @@ struct ResetCredit: Identifiable, Sendable, Equatable {
 }
 
 /// The provider-reported count and the active grants for which details are available.
-struct ResetCreditInventory: Sendable, Equatable {
+struct ResetCreditInventory: Codable, Sendable, Equatable {
     let reportedAvailableCount: Int
     let availableCredits: [ResetCredit]
     let fetchedAt: Date

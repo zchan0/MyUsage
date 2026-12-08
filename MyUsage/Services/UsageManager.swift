@@ -194,8 +194,7 @@ final class UsageManager {
             lastRefreshed = .now
         }
 
-        // Refresh independent providers concurrently. Claude reads local statusline files;
-        // network-backed providers can suspend without delaying that local read.
+        // Refresh independent providers concurrently.
         let enabled = providers.filter { $0.isEnabled }
         let tasks: [Task<Void, Never>] = enabled.map { provider in
             Task { @MainActor in
@@ -298,7 +297,8 @@ final class UsageManager {
             return nil
         case .claude, .codex, .antigravity:
             if provider.kind == .claude, snapshot.sessionUsage == nil, snapshot.weeklyUsage == nil {
-                return nil
+                guard let scoped = snapshot.weeklyByModel.max(by: { $0.percent < $1.percent }) else { return nil }
+                return "\(scoped.label) · \(Int(scoped.percent))%"
             }
             if provider.kind == .antigravity, snapshot.modelQuotas.isEmpty {
                 return nil

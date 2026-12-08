@@ -1,98 +1,9 @@
 import Foundation
-import Observation
+import os
 import Testing
 @testable import MyUsage
 
-@Suite("Claude local statusline provider")
 struct ClaudeProviderTests {
-    @Test @MainActor
-    func setupWaitingValidAndPartial() async throws {
-        let fixture = try ClaudeStatuslineFixture()
-        defer { fixture.cleanup() }
-        let now = fixture.now
-        let provider = ClaudeProvider(directory: fixture.directory, bridge: fixture.bridge, logRoots: [],
-                                      accountURL: fixture.accountURL, now: { now })
-        #expect(provider.dataState == .notConnected)
-        #expect(!FileManager.default.fileExists(atPath: fixture.settings.path))
-        try fixture.bridge.enable()
-        await provider.refresh(trigger: .automatic)
-        #expect(provider.dataState == .waiting)
-        try fixture.store.write(fixture.input(limits: ""), now: now)
-        await provider.refresh(trigger: .manual)
-        #expect(provider.dataState == .waiting)
-        #expect(provider.snapshot?.sessionUsage == nil)
-        try fixture.store.write(fixture.input(limits: "\"seven_day\":{\"used_percentage\":0,\"resets_at\":1800500000}"), now: now)
-        await provider.refresh(trigger: .manual)
-        #expect(provider.dataState == .valid)
-        #expect(provider.snapshot?.sessionUsage == nil)
-        #expect(provider.snapshot?.weeklyUsage?.percentUsed == 0)
-        #expect(provider.snapshot?.email == nil)
-        #expect(provider.snapshot?.planName == nil)
-        #expect(provider.snapshot?.weeklyByModel.isEmpty == true)
-        #expect(provider.snapshot?.lastRefreshed == now)
-        #expect(provider.sourceMessage.contains("Received locally"))
-    }
-
-    @Test("Claude menu-bar labels omit snapshot state", arguments: [false, true])
-    @MainActor
-    func menuBarOmitsSnapshotState(stale: Bool) throws {
-        let fixture = try ClaudeStatuslineFixture()
-        defer { fixture.cleanup() }
-        let now = fixture.now
-        try fixture.bridge.enable()
-        try fixture.store.write(fixture.input(), now: stale ? now.addingTimeInterval(-901) : now)
-        let provider = ClaudeProvider(directory: fixture.directory, bridge: fixture.bridge, logRoots: [],
-                                      accountURL: fixture.accountURL, now: { now })
-        let suite = "claude-menu-bar-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let manager = UsageManager(providers: [provider], backgroundServicesEnabled: false, defaults: defaults)
-        manager.iconTrackProvider = provider.id.rawValue
-        #expect(provider.dataState == (stale ? .stale : .valid))
-        #expect(manager.menuBarText(for: .claude) == "7d · 41%")
-        #expect(manager.menuBarText(for: provider.id) == "7d · 41%")
-        #expect(manager.menuBarDisplayText == "7d · 41%")
-    }
-
-    @Test @MainActor
-    func staleAndExpiredWindowsNeverBecomeCurrent() async throws {
-        let fixture = try ClaudeStatuslineFixture()
-        defer { fixture.cleanup() }
-        try fixture.bridge.enable()
-        let receipt = try ClaudeStatuslineSnapshot.capture(fixture.input(), receivedAt: fixture.now)
-        let afterFiveHourReset = fixture.now.addingTimeInterval(3601)
-        let mapped = ClaudeProvider.mapToSnapshot(receipt, now: afterFiveHourReset)
-        #expect(mapped.sessionUsage == nil)
-        #expect(mapped.weeklyUsage?.percentUsed == 41.2)
-        try fixture.store.write(fixture.input(), now: fixture.now)
-        let provider = ClaudeProvider(directory: fixture.directory, bridge: fixture.bridge, logRoots: [],
-                                      accountURL: fixture.accountURL, now: { afterFiveHourReset })
-        #expect(provider.dataState == .stale)
-        #expect(provider.snapshot?.lastRefreshed == fixture.now)
-        #expect(provider.snapshot?.sessionUsage == nil)
-        await provider.refresh(trigger: .manual)
-        #expect(provider.snapshot?.lastRefreshed == fixture.now)
-        try fixture.bridge.disable()
-        await provider.refresh()
-        #expect(provider.dataState == .notConnected)
-        #expect(provider.sourceMessage.contains("Received locally"))
-        let afterAllResets = ClaudeProvider.mapToSnapshot(receipt, now: fixture.now.addingTimeInterval(600_000))
-        #expect(afterAllResets.weeklyUsage == nil)
-        #expect(afterAllResets.sessionUsage == nil)
-    }
-
-    @Test @MainActor
-    func receiptAgeAndFutureClockAreExplicitlyStale() throws {
-        let fixture = try ClaudeStatuslineFixture()
-        defer { fixture.cleanup() }
-        try fixture.bridge.enable()
-        try fixture.store.write(fixture.input(), now: fixture.now)
-        for date in [fixture.now.addingTimeInterval(901), fixture.now.addingTimeInterval(-120)] {
-            let provider = ClaudeProvider(directory: fixture.directory, bridge: fixture.bridge, logRoots: [], accountURL: fixture.accountURL, now: { date })
-            #expect(provider.dataState == .stale)
-        }
-    }
-
     @Test func mapsOnlyActiveResetCreditsAndSortsByExpiryThenID() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let receivedAt = now.addingTimeInterval(-60)
@@ -136,164 +47,6 @@ struct ClaudeProviderTests {
     }
 
     @Test @MainActor
-    func managerRefreshesMissingCorruptAndChangedSettingsWithoutRecoverySideEffects() async throws {
-        let fixture = try ClaudeStatuslineFixture()
-        defer { fixture.cleanup() }
-        let now = fixture.now
-        let provider = ClaudeProvider(directory: fixture.directory, bridge: fixture.bridge, logRoots: [],
-                                      accountURL: fixture.accountURL, now: { now })
-        let suite = "claude-manager-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let manager = UsageManager(providers: [provider], backgroundServicesEnabled: false, defaults: defaults)
-        provider.isEnabled = true
-        for trigger in [UsageRefreshTrigger.automatic, .manual] {
-            await manager.refreshAll(trigger: trigger)
-            #expect(provider.dataState == .notConnected)
-            #expect(manager.menuBarText(for: .claude) == nil)
-        }
-        try fixture.bridge.enable()
-        try fixture.store.write(fixture.input(), now: now)
-        let file = try #require(FileManager.default.contentsOfDirectory(at: fixture.store.snapshotsDirectory,
-                           includingPropertiesForKeys: nil).first { $0.pathExtension == "json" })
-        try ClaudePrivateFiles.atomicWrite(Data("broken".utf8), to: file)
-        for trigger in [UsageRefreshTrigger.automatic, .manual] {
-            await manager.refreshAll(trigger: trigger)
-            #expect(provider.dataState == .invalid)
-            #expect(provider.snapshot?.sessionUsage == nil)
-        }
-        let edited = ["statusLine": ["type": "command", "command": "echo user-edit"]]
-        try fixture.writeSettings(edited)
-        let settingsBefore = try Data(contentsOf: fixture.settings)
-        await manager.refreshAll(trigger: .manual)
-        #expect(provider.dataState == .invalid)
-        #expect(try Data(contentsOf: fixture.settings) == settingsBefore)
-    }
-
-    @Test @MainActor
-    func modelQuotaPrefersStatuslineAndKeepsCacheOutOfDataState() async throws {
-        let f = try ClaudeStatuslineFixture()
-        defer { f.cleanup() }
-        let now = f.now
-        let cache = """
-        {"cachedUsageUtilization":{"fetchedAtMs":1800000000000,"utilization":{"seven_day_fable":{"utilization":97}}}}
-        """
-        try Data(cache.utf8).write(to: f.accountURL)
-        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [],
-                                      accountURL: f.accountURL, now: { now })
-        #expect(provider.dataState == .notConnected)
-        #expect(provider.snapshot?.weeklyByModel.map(\.percent) == [97])
-        try f.bridge.enable()
-        await provider.refresh()
-        #expect(provider.dataState == .waiting)
-        #expect(provider.snapshot?.weeklyByModel.map(\.percent) == [97])
-        let cachedSnapshot = try #require(provider.snapshot)
-        let metrics = CapacityFocus.metrics(providerKind: .claude, snapshot: cachedSnapshot, now: now)
-        #expect(metrics.map(\.label) == ["Fable only"])
-        try f.store.write(f.input(limits: """
-        "model_scoped":[{"display_name":"Sonnet","percent":50},
-                        {"display_name":"Opus","percent":50},
-                        {"display_name":"Fable","percent":0,"resets_at":1800000060}]
-        """), now: now)
-        await provider.refresh()
-        #expect(provider.dataState == .valid)
-        #expect(provider.snapshot?.weeklyByModel.map(\.id) == ["opus", "sonnet", "fable"])
-        #expect(provider.snapshot?.weeklyByModel.map(\.percent) == [50, 50, 0])
-        #expect(provider.snapshot?.lastRefreshed == now)
-        let afterReset = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [],
-                                        accountURL: f.accountURL, now: { now.addingTimeInterval(60) })
-        #expect(afterReset.dataState == .stale)
-        #expect(afterReset.snapshot?.weeklyByModel.map(\.id) == ["opus", "sonnet"])
-
-        try Data(cache.replacingOccurrences(of: "1800000000000", with: "1799996300000").utf8)
-            .write(to: f.accountURL)
-        try f.store.write(f.input(), now: now.addingTimeInterval(1))
-        await provider.refresh()
-        #expect(provider.dataState == .valid)
-        #expect(provider.snapshot?.weeklyByModel.isEmpty == true)
-    }
-
-    @Test @MainActor
-    func expiredStatuslineModelQuotaFallsBackToFreshCache() throws {
-        let f = try ClaudeStatuslineFixture()
-        defer { f.cleanup() }
-        let receipt = try ClaudeStatuslineSnapshot.capture(
-            f.input(limits: #""seven_day_fable":{"percent":99,"resets_at":1800000000}"#), receivedAt: f.now
-        )
-        let cache = ClaudeLocalCachedLimits(fetchedAt: f.now, limits: [
-            .init(id: "fable", label: "Fable", usedPercentage: 12, resetsAt: nil)
-        ])
-        #expect(ClaudeProvider.mapToSnapshot(receipt, cachedLimits: cache, now: f.now).weeklyByModel.map(\.percent) == [12])
-    }
-
-    @Test @MainActor
-    func localResetNotifiesMenuBarWithoutRefreshing() async throws {
-        let f = try ClaudeStatuslineFixture()
-        defer { f.cleanup() }
-        try f.bridge.enable()
-        let reset = Date.now.addingTimeInterval(0.5).timeIntervalSince1970
-        try f.store.write(f.input(limits: "\"five_hour\":{\"used_percentage\":42,\"resets_at\":\(reset)}"))
-        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [], accountURL: f.accountURL)
-        let invalidations = InvalidationCounter()
-        withObservationTracking {
-            #expect(provider.snapshot?.sessionUsage?.percentUsed == 42)
-        } onChange: {
-            Task { await invalidations.record() }
-        }
-        // Wait for observation delivery as well as the reset; both tasks can be delayed under load.
-        let deadline = Date.now.addingTimeInterval(3)
-        while await invalidations.count == 0 && Date.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(await invalidations.count == 1)
-        #expect(provider.snapshot?.sessionUsage == nil)
-        #expect(provider.dataState == .stale)
-    }
-
-    @Test @MainActor
-    func cacheExpiryInvalidatesSnapshotWithoutReceiptOrRefresh() async throws {
-        let f = try ClaudeStatuslineFixture()
-        defer { f.cleanup() }
-        let fetchedAt = Date.now.addingTimeInterval(0.75 - ClaudeLocalCachedLimits.maxAge).timeIntervalSince1970 * 1000
-        try Data("""
-        {"cachedUsageUtilization":{"fetchedAtMs":\(fetchedAt),"utilization":{"seven_day_fable":{"utilization":97}}}}
-        """.utf8).write(to: f.accountURL)
-        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [], accountURL: f.accountURL)
-        let invalidations = InvalidationCounter()
-        withObservationTracking {
-            #expect(provider.snapshot?.weeklyByModel.map(\.id) == ["fable"])
-        } onChange: {
-            Task { await invalidations.record() }
-        }
-        let deadline = Date.now.addingTimeInterval(4)
-        while await invalidations.count == 0 && Date.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(await invalidations.count == 1)
-        #expect(provider.snapshot?.weeklyByModel.isEmpty == true)
-        #expect(provider.dataState == .notConnected)
-    }
-
-    private actor InvalidationCounter {
-        private(set) var count = 0
-        func record() { count += 1 }
-    }
-
-    @Test("Claude runtime has no credential, HTTP or CLI recovery dependencies")
-    func retiredPathsStayRemoved() throws {
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        for name in ["Providers/ClaudeProvider.swift", "Services/ClaudeStatuslineSnapshot.swift", "Services/ClaudeStatuslineBridge.swift", "Services/ClaudeLocalAccount.swift"] {
-            let text = try String(contentsOf: repo.appendingPathComponent("MyUsage/" + name), encoding: .utf8)
-            for forbidden in ["URLSession", "URLRequest", "KeychainHelper", "SecItem", "Process()", "ClaudeCredentialStore", "ClaudeDelegatedRefresh", "/api/oauth/", "auth status", "[\"/status\"]"] {
-                #expect(!text.contains(forbidden), "\(name) contains retired dependency: \(forbidden)")
-            }
-        }
-        for name in ["ClaudeCredentialStore", "ClaudeDelegatedRefresh", "ClaudeUsageCache"] {
-            #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("MyUsage/Services/\(name).swift").path))
-        }
-    }
-
-    @Test @MainActor
     func localUsageScanPopulatesReportedAndEstimatedCostsWithoutAccountIdentity() async throws {
         let f = try ClaudeStatuslineFixture()
         defer { f.cleanup() }
@@ -315,13 +68,215 @@ struct ClaudeProviderTests {
         let pricing = ModelPricingCatalog(tables: [.anthropic: [
             "claude-sonnet-4-5": .init(inputPerMillion: 30, outputPerMillion: 200)
         ]])
-        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [logs],
+        let provider = ClaudeProvider(directory: f.directory, logRoots: [logs],
                                       accountURL: f.accountURL, pricingProvider: { pricing })
-        await provider.refresh(trigger: .manual)
+        await provider.refresh(trigger: .automatic)
         #expect(provider.snapshot?.localUsage?.summary30d.reportedCostUSD == 4)
         #expect(provider.snapshot?.localUsage?.summary30d.estimatedCostUSD == 0.0005)
         #expect(provider.snapshot?.localUsage?.summary30d.totalTokens == 33)
         #expect(provider.snapshot?.email == nil)
         #expect(provider.snapshot?.planName == nil)
+    }
+}
+
+extension ClaudeProviderTests {
+    @Test(arguments: [false, true])
+    @MainActor
+    func detectsLocalInstallationBeforeFirstRefresh(installed: Bool) throws {
+        let fixture = try ClaudeStatuslineFixture()
+        defer { fixture.cleanup() }
+        let provider = ClaudeProvider(directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL,
+                                      client: ClaudeOAuthClient(loadCredentials: {
+            Issue.record("Installation detection must skip credential reads")
+            return nil
+        }), makeSession: {
+            Issue.record("Installation detection must skip session creation")
+            return ClaudeOAuthClient.makeSession()
+        }, hasLocalInstallation: { installed })
+
+        #expect(provider.snapshot == nil)
+        #expect(provider.localAccount == nil)
+        #expect(provider.isAvailable == installed)
+    }
+
+    @Test @MainActor
+    func automaticRefreshUsesOnlyLocalInputsAndKeepsExpiredQuota() async throws {
+        let fixture = try ClaudeStatuslineFixture()
+        defer { fixture.cleanup() }
+        let date = fixture.now.addingTimeInterval(700_000)
+        try fixture.store.write(fixture.input(), now: fixture.now)
+        let provider = ClaudeProvider(directory: fixture.directory, logRoots: [],
+                                      accountURL: fixture.accountURL, now: { date },
+                                      client: ClaudeOAuthClient(loadCredentials: {
+            Issue.record("Automatic refresh must skip credential reads")
+            return nil
+        }, send: { _, _ in
+            Issue.record("Automatic refresh must skip HTTP")
+            throw URLError(.badServerResponse)
+        }), makeSession: {
+            Issue.record("Automatic refresh must skip session creation")
+            return ClaudeOAuthClient.makeSession()
+        })
+
+        await provider.refresh(trigger: .automatic)
+        #expect(provider.snapshot?.lastRefreshed == fixture.now)
+        #expect(provider.snapshot?.sessionUsage?.percentUsed == 23.5)
+        #expect(provider.snapshot?.weeklyUsage?.percentUsed == 41.2)
+        #expect(!provider.isNotificationEligible)
+        #expect(!FileManager.default.fileExists(atPath: fixture.settings.path))
+    }
+
+    @Test(arguments: [200, 503, -1])
+    @MainActor
+    func blockedAndFailedPreflightKeepCachedBars(status: Int) async throws {
+        let fixture = try ClaudeStatuslineFixture()
+        defer { fixture.cleanup() }
+        let now = fixture.now
+        try fixture.store.write(fixture.input(), now: now)
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let client = ClaudeOAuthClient(loadCredentials: {
+            Issue.record("Failed preflight must skip credential reads")
+            return nil
+        }, send: { _, request in
+            #expect(request.url?.path == "/cdn-cgi/trace")
+            if status == -1 { throw URLError(.timedOut) }
+            return claudeTestResponse(request, status: status, body: "loc=HK\ncolo=HKG\nip=192.0.2.1")
+        })
+        let provider = ClaudeProvider(directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL,
+                                      now: { now }, defaults: defaults, client: client)
+        await provider.refresh(trigger: .manual)
+        if status == 200 {
+            #expect(provider.lastPreflight?.loc == "HK")
+            #expect(provider.error == "Blocked: api.anthropic.com routed via HK (HKG). Switch proxy node and retry.")
+        } else {
+            #expect(provider.lastPreflight == nil)
+            #expect(provider.preflightFailed)
+            #expect(provider.error == ClaudeNetworkPreflight.failureMessage)
+        }
+        #expect(provider.snapshot?.sessionUsage?.percentUsed == 23.5)
+        #expect(!provider.isNotificationEligible)
+    }
+
+    @Test @MainActor
+    func manualRefreshUsesOneSessionAndRestoresOAuthCacheOnRelaunch() async throws {
+        let fixture = try ClaudeStatuslineFixture()
+        defer { fixture.cleanup() }
+        let now = fixture.now
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        let session = ClaudeOAuthClient.makeSession()
+        let client = ClaudeOAuthClient(loadCredentials: {
+            #expect(paths.withLock { $0 } == ["/cdn-cgi/trace"])
+            return .init(accessToken: "synthetic", expiresAt: nil, subscriptionType: "max", rateLimitTier: "max_5x")
+        }, version: { "2.1.0" }, send: { usedSession, request in
+            #expect(session === usedSession)
+            let path = request.url?.path ?? ""
+            paths.withLock { $0.append(path) }
+            if path == "/cdn-cgi/trace" { return claudeTestResponse(request, body: "loc=US\ncolo=LAX") }
+            return claudeTestResponse(request, body: #"{"seven_day_fable":{"utilization":72,"resets_at":1800000100}}"#)
+        })
+        let provider = ClaudeProvider(directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL,
+                                      now: { now }, defaults: defaults, client: client, makeSession: { session })
+        provider.allowedRegionsText = "US; JP"
+        await provider.refresh(trigger: .manual)
+        #expect(paths.withLock { $0 } == ["/cdn-cgi/trace", "/api/oauth/usage"])
+        #expect(provider.error == nil)
+        #expect(provider.lastPreflight?.allowed == true)
+        #expect(provider.snapshot?.planName == "Max 5x")
+        #expect(provider.isNotificationEligible)
+        provider.networkGuardEnabled = false
+
+        try fixture.store.write(fixture.input(), now: now.addingTimeInterval(1800))
+        let relaunched = ClaudeProvider(directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL,
+                                        now: { now.addingTimeInterval(1800) }, defaults: defaults, client: client,
+                                        makeSession: {
+            Issue.record("Cache restoration must skip network setup")
+            return ClaudeOAuthClient.makeSession()
+        })
+        #expect(relaunched.allowedRegionsText == "US; JP")
+        #expect(!relaunched.networkGuardEnabled)
+        #expect(relaunched.snapshot?.weeklyByModel.first?.percent == 72)
+        await relaunched.refresh()
+        #expect(relaunched.snapshot?.lastRefreshed == now)
+        #expect(relaunched.snapshot?.sessionUsage == nil)
+        #expect(relaunched.snapshot?.weeklyByModel.first?.percent == 72)
+        #expect(!relaunched.isNotificationEligible)
+        let manager = UsageManager(providers: [relaunched], backgroundServicesEnabled: false, defaults: defaults)
+        #expect(manager.menuBarText(for: .claude) == "Fable · 72%")
+    }
+
+    @Test @MainActor
+    func disabledGuardStillChecksExpiryAndCooldownBeforeHTTP() async throws {
+        let fixture = try ClaudeStatuslineFixture()
+        defer { fixture.cleanup() }
+        let now = fixture.now
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try fixture.store.write(fixture.input(), now: now)
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let client = ClaudeOAuthClient(loadCredentials: {
+            let read = count.withLock { value in
+                value += 1
+                return value
+            }
+            return .init(accessToken: "synthetic", expiresAt: read == 1 ? now.timeIntervalSince1970 * 1000 : nil,
+                         subscriptionType: nil, rateLimitTier: nil)
+        }, version: { "2.1.0" }, send: { _, request in
+            #expect(request.url?.path == "/api/oauth/usage")
+            count.withLock { $0 += 1 }
+            return claudeTestResponse(request, status: 429, body: "{}", headers: ["Retry-After": "1"])
+        })
+        let provider = ClaudeProvider(directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL,
+                                      now: { now }, defaults: defaults, client: client)
+        provider.networkGuardEnabled = false
+        await provider.refresh(trigger: .manual)
+        #expect(provider.error == ClaudeOAuthClient.FetchError.tokenExpired.localizedDescription)
+        #expect(count.withLock { $0 } == 1)
+        await provider.refresh(trigger: .manual)
+        #expect(provider.error?.hasPrefix("Rate limited by Claude. Try again after ") == true)
+        await provider.refresh(trigger: .manual)
+        #expect(count.withLock { $0 } == 3)
+        #expect(provider.snapshot?.weeklyUsage?.percentUsed == 41.2)
+    }
+
+    @Test(arguments: [401, 403])
+    @MainActor
+    func unauthorizedRefreshKeepsCachedQuotaAndDisablesNotifications(status: Int) async throws {
+        let fixture = try ClaudeStatuslineFixture()
+        defer { fixture.cleanup() }
+        let now = fixture.now
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let quotaRequests = OSAllocatedUnfairLock(initialState: 0)
+        let client = ClaudeOAuthClient(loadCredentials: {
+            .init(accessToken: "synthetic", expiresAt: nil, subscriptionType: nil, rateLimitTier: nil)
+        }, version: { "2.1.0" }, send: { _, request in
+            if request.url?.path == "/cdn-cgi/trace" {
+                return claudeTestResponse(request, body: "loc=US")
+            }
+            let attempt = quotaRequests.withLock { count in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                return claudeTestResponse(request, body: #"{"five_hour":{"utilization":62,"resets_at":1800000100}}"#)
+            }
+            return claudeTestResponse(request, status: status, body: "{}")
+        })
+        let provider = ClaudeProvider(directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL,
+                                      now: { now }, defaults: defaults, client: client, hasLocalInstallation: { false })
+
+        await provider.refresh(trigger: .manual)
+        #expect(provider.isNotificationEligible)
+        await provider.refresh(trigger: .manual)
+        #expect(quotaRequests.withLock { $0 } == (status == 401 ? 2 : 3))
+        #expect(provider.error == "Claude OAuth unauthorized. Run `claude` to re-authenticate.")
+        #expect(provider.snapshot?.sessionUsage?.percentUsed == 62)
+        #expect(provider.snapshot?.lastRefreshed == now)
+        #expect(!provider.isNotificationEligible)
     }
 }

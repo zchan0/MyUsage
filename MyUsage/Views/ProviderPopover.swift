@@ -108,20 +108,20 @@ struct PopoverFooterBar: View {
 
     private var displayUpdatedAt: Date? {
         if let gatewaySnapshot { return gatewaySnapshot.displayUpdatedAt }
-        return manager.lastRefreshed
+        return (provider as? any BuiltinUsageProvider)?.snapshot?.lastRefreshed ?? manager.lastRefreshed
     }
 
     private var timestampHelp: String {
         if manager.isRefreshing { return "Refreshing…" }
-        guard let snapshot = gatewaySnapshot else { return "Last refresh" }
-        var details: [String] = []
+        var details = displayUpdatedAt.map { ["Last refresh: " + $0.formatted(date: .abbreviated, time: .standard)] } ?? []
+        guard let snapshot = gatewaySnapshot else { return details.first ?? "Not refreshed" }
         if snapshot.summary.value != nil, let date = snapshot.summary.updatedAt {
             details.append("Budget: " + date.formatted(date: .abbreviated, time: .standard))
         }
         if snapshot.history.value != nil, let date = snapshot.history.updatedAt {
             details.append("Monthly usage: " + date.formatted(date: .abbreviated, time: .standard))
         }
-        return details.isEmpty ? "Last refresh" : details.joined(separator: "\n")
+        return details.isEmpty ? "Not refreshed" : details.joined(separator: "\n")
     }
 
     private var settingsButton: some View {

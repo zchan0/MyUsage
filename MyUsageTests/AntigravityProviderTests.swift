@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-import Observation
+import os
 @testable import MyUsage
 
 @Suite("AntigravityProvider Tests")
@@ -307,10 +307,7 @@ struct AntigravityProviderTests {
             usesStdinBridgeToken: true
         ))
         #expect(!processes[1].hasCSRFToken)
-        #expect(
-            AntigravityProvider.tokenlessStatusMessage(for: processes[1])
-                == "Antigravity 2.35.1 is running, but uses a private stdin token; local quota API is unavailable."
-        )
+
     }
 
     @Test("Parse lsof listening ports deduplicated and sorted")
@@ -359,224 +356,152 @@ struct AntigravityProviderTests {
         #expect(manager.menuBarText(for: .antigravity) == "74%")
     }
 
-    // MARK: - Statusline Integration
+}
 
-    @Test("Statusline lifecycle: notConnected → waiting → valid → disabled → invalid")
-    @MainActor
-    func statuslineSetupWaitingValidAndInvalid() async throws {
-        let f = try AntigravityStatuslineFixture()
-        defer { f.cleanup() }
-        let now = f.now
+extension AntigravityProviderTests {
+    @Test @MainActor
+    func environmentTokenEnablesDesktopAndCLIOnlyRunsWhenDesktopFails() async throws {
+        let fixture = try AntigravityStatuslineFixture()
+        defer { fixture.cleanup() }
+        let time = fixture.now
+        let counters = OSAllocatedUnfairLock(initialState: (desktop: 0, cli: 0))
         let provider = AntigravityProvider(
-            directory: f.directory,
-            bridge: f.bridge,
-            logRoots: [],
-            now: { now },
-            processFinder: { [] },
-            hasLocalInstallation: { false }
+            directory: fixture.directory, logRoots: [], now: { time },
+            processFinder: {
+                ProcessHelper.fillingAntigravityEnvironmentTokens(in: [
+                    .init(pid: 123, csrfToken: nil, httpsPort: 8001, usesStdinBridgeToken: true),
+                    .init(pid: 124, csrfToken: "synthetic-args")
+                ]) { pid, names in
+                    #expect(pid == 123)
+                    #expect(names == ["ANTIGRAVITY_SERVER_CSRF_TOKEN"])
+                    return ["ANTIGRAVITY_SERVER_CSRF_TOKEN": "synthetic-env"]
+                }
+            }, hasLocalInstallation: { false }, hasCLIBinary: { false },
+            cliFetcher: {
+                counters.withLock { $0.cli += 1 }
+                return Self.sampleQuota(at: time, remaining: 0.75)
+            }, desktopFetcher: { processes in
+                #expect(processes.map(\.csrfToken) == ["synthetic-env", "synthetic-args"])
+                #expect(processes.first?.httpsPort == 8001)
+                let attempt = counters.withLock { counts in
+                    counts.desktop += 1
+                    return counts.desktop
+                }
+                return attempt == 1 ? Self.sampleQuota(at: time, remaining: 0.25) : nil
+            }
         )
-
-        #expect(provider.statuslineDataState == .notConnected)
-        #expect(provider.quotaSource == .none)
         #expect(!provider.isAvailable)
-        #expect(!provider.isNotificationEligible)
-        #expect(!FileManager.default.fileExists(atPath: f.settings.path))
-
-        try f.bridge.enable()
         await provider.refresh(trigger: .automatic)
-        #expect(provider.statuslineDataState == .waiting)
-        #expect(provider.quotaSource == .statusline)
+        #expect(provider.quotaSource == .liveProcess)
+        #expect(provider.snapshot?.modelQuotas.first?.remainingFraction == 0.25)
         #expect(provider.isAvailable)
-        #expect(!provider.isNotificationEligible)
-        #expect(provider.snapshot?.modelQuotas.isEmpty == true)
-
-        try f.store.write(f.input(quota: ""), now: now)
-        await provider.refresh(trigger: .manual)
-        #expect(provider.statuslineDataState == .waiting)
-        #expect(!provider.isNotificationEligible)
-
-        try f.store.write(f.input(), now: now)
-        await provider.refresh(trigger: .manual)
-        #expect(provider.statuslineDataState == .valid)
-        #expect(provider.quotaSource == .statusline)
-        #expect(provider.error == nil)
-        #expect(provider.isNotificationEligible)
-
-        let snap = try #require(provider.snapshot)
-        #expect(snap.planName == "Google AI Ultra")
-        #expect(snap.email == "synthetic@example.com")
-        #expect(snap.lastRefreshed == now)
-        #expect(snap.modelQuotas.count == 4)
-        // Canonical ordering: Gemini Models (5h then 7d), then Claude & GPT Models (5h then 7d).
-        #expect(snap.modelQuotas[0].groupName == "Gemini Models")
-        #expect(snap.modelQuotas[0].windowLabel == "5h")
-        #expect(snap.modelQuotas[0].windowDuration == TimeInterval(5 * 3_600))
-        #expect(snap.modelQuotas[0].bucketId == "gemini-5h")
-        #expect(abs(snap.modelQuotas[0].percentUsed - 23.5) < 0.01)
-
-        #expect(snap.modelQuotas[1].groupName == "Gemini Models")
-        #expect(snap.modelQuotas[1].windowLabel == "7d")
-        #expect(snap.modelQuotas[1].windowDuration == TimeInterval(7 * 86_400))
-        #expect(snap.modelQuotas[1].bucketId == "gemini-weekly")
-        #expect(abs(snap.modelQuotas[1].percentUsed - 15.0) < 0.01)
-
-        #expect(snap.modelQuotas[2].groupName == "Claude & GPT Models")
-        #expect(snap.modelQuotas[2].windowLabel == "5h")
-        #expect(snap.modelQuotas[2].percentUsed == 0.0)
-
-        #expect(snap.modelQuotas[3].groupName == "Claude & GPT Models")
-        #expect(snap.modelQuotas[3].windowLabel == "7d")
-        #expect(abs(snap.modelQuotas[3].percentUsed - 41.0) < 0.01)
-        #expect(provider.statuslineSourceMessage.contains("Received locally"))
-
-        // Disabling retains the dated snapshot while suppressing new notifications.
-        try f.bridge.disable()
-        await provider.refresh(trigger: .manual)
-        #expect(provider.statuslineDataState == .notConnected)
-        #expect(provider.quotaSource == .statusline)
-        #expect(!provider.isNotificationEligible)
-        #expect(provider.snapshot?.modelQuotas.count == 4)
-
-        // Re-enabling then editing settings externally yields invalid state without touching settings.
-        try f.bridge.enable()
-        try f.writeSettings(["statusLine": ["type": "command", "command": "echo user-edit"]])
-        let before = try Data(contentsOf: f.settings)
-        await provider.refresh(trigger: .manual)
-        #expect(provider.statuslineDataState == .invalid)
-        #expect(!provider.isNotificationEligible)
-        #expect(try Data(contentsOf: f.settings) == before)
-    }
-
-    @Test("Statusline serves as seamless fallback when Antigravity 2.35+ uses private stdin token")
-    @MainActor
-    func statuslineFallbackWithTokenlessProcess() async throws {
-        let f = try AntigravityStatuslineFixture()
-        defer { f.cleanup() }
-        let now = f.now
-        let tokenless = AntigravityProcessInfo(
-            pid: 990,
-            csrfToken: nil,
-            ideVersion: "2.35.1",
-            usesStdinBridgeToken: true
-        )
-        let provider = AntigravityProvider(
-            directory: f.directory,
-            bridge: f.bridge,
-            logRoots: [],
-            now: { now },
-            processFinder: { [tokenless] },
-            hasLocalInstallation: { true }
-        )
-
+        #expect(counters.withLock { $0.cli } == 0)
         await provider.refresh(trigger: .automatic)
-        #expect(provider.quotaSource == .none)
-        #expect(!provider.isNotificationEligible)
-        #expect(provider.error?.contains("private stdin token") == true)
-        #expect(provider.snapshot?.planName == "Antigravity 2.35.1")
+        #expect(provider.quotaSource == .cli)
+        #expect(provider.snapshot?.modelQuotas.first?.remainingFraction == 0.75)
+        #expect(counters.withLock { $0.cli } == 1)
+    }
 
-        try f.bridge.enable()
-        try f.store.write(f.input(planTier: nil, email: nil), now: now)
+    @Test @MainActor
+    func cooldownAndManualRetryRetainLastQuotaAcrossFailuresAndRelaunch() async throws {
+        let f = try AntigravityStatuslineFixture()
+        defer { f.cleanup() }
+        let clock = OSAllocatedUnfairLock(initialState: f.now)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let provider = AntigravityProvider(
+            directory: f.directory, logRoots: [], now: { clock.withLock { $0 } },
+            processFinder: { [] }, hasLocalInstallation: { false }, hasCLIBinary: { true },
+            cliFetcher: {
+                let attempt = calls.withLock { count in
+                    count += 1
+                    return count
+                }
+                if attempt == 2 { throw AntigravityCLIUsageFetcher.FetchError.apiKeySignIn }
+                return Self.sampleQuota(at: clock.withLock { $0 })
+            }
+        )
+        #expect(provider.isAvailable)
+        await provider.refresh(trigger: .automatic)
+        #expect(provider.isNotificationEligible)
+        clock.withLock { $0 = $0.addingTimeInterval(100) }
+        await provider.refresh(trigger: .automatic)
+        #expect(calls.withLock { $0 } == 1)
         await provider.refresh(trigger: .manual)
-        #expect(provider.quotaSource == .statusline)
-        #expect(provider.statuslineDataState == .valid)
+        #expect(calls.withLock { $0 } == 2)
+        #expect(provider.error == AntigravityCLIUsageFetcher.FetchError.apiKeySignIn.localizedDescription)
+        #expect(provider.snapshot?.lastRefreshed == f.now)
+        #expect(!provider.isNotificationEligible)
+        await provider.refresh(trigger: .automatic)
+        #expect(calls.withLock { $0 } == 2)
+        #expect(provider.error == AntigravityCLIUsageFetcher.FetchError.apiKeySignIn.localizedDescription)
+        #expect(!provider.isNotificationEligible)
+        clock.withLock { $0 = $0.addingTimeInterval(899) }
+        await provider.refresh(trigger: .automatic)
+        #expect(calls.withLock { $0 } == 2)
+        clock.withLock { $0 = $0.addingTimeInterval(1) }
+        await provider.refresh(trigger: .automatic)
+        #expect(calls.withLock { $0 } == 3)
         #expect(provider.error == nil)
         #expect(provider.isNotificationEligible)
-        #expect(provider.snapshot?.modelQuotas.count == 4)
-        #expect(provider.snapshot?.planName == "Antigravity 2.35.1")
+        #expect(provider.snapshot?.lastRefreshed == clock.withLock { $0 })
+
+        let relaunched = AntigravityProvider(
+            directory: f.directory, logRoots: [], now: { clock.withLock { $0.addingTimeInterval(86_400) } },
+            processFinder: { [] }, hasLocalInstallation: { false }, hasCLIBinary: { false },
+            cliFetcher: { throw AntigravityCLIUsageFetcher.FetchError.unavailable }
+        )
+        #expect(relaunched.isAvailable)
+        #expect(relaunched.quotaSource == .cached)
+        #expect(relaunched.snapshot?.lastRefreshed == provider.snapshot?.lastRefreshed)
+        #expect(relaunched.snapshot?.modelQuotas.count == 1)
+        #expect(relaunched.snapshot?.email == nil)
+        let file = f.directory.deletingLastPathComponent().appendingPathComponent("antigravity-quota-cache.json")
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(!relaunched.isNotificationEligible)
+        await relaunched.refresh(trigger: .automatic)
+        #expect(relaunched.snapshot?.modelQuotas.count == 1)
+        #expect(relaunched.error == AntigravityCLIUsageFetcher.FetchError.unavailable.localizedDescription)
     }
 
-    @Test("Stale receipts, clock skew, expired buckets, and menu-bar text behavior")
+    @Test(arguments: [60.0, 900.0, 700_000.0])
     @MainActor
-    func statuslineStaleExpiryAndMenuBar() async throws {
+    func passiveQuotaRemainsVisibleAndOnlyRecentReceiptDefersAutomaticCLI(age: TimeInterval) async throws {
         let f = try AntigravityStatuslineFixture()
         defer { f.cleanup() }
-        try f.bridge.enable()
         try f.store.write(f.input(), now: f.now)
-
-        // Age > 15m and future clock (< -60s) are explicitly stale.
-        for date in [f.now.addingTimeInterval(901), f.now.addingTimeInterval(-120)] {
-            let provider = AntigravityProvider(
-                directory: f.directory,
-                bridge: f.bridge,
-                logRoots: [],
-                now: { date },
-                processFinder: { [] },
-                hasLocalInstallation: { false }
-            )
-            #expect(provider.statuslineDataState == .stale)
-            #expect(!provider.isNotificationEligible)
-        }
-
-        // After 5h buckets expire, only 7d buckets remain and menu bar still shows worst active window.
-        let afterFiveHour = f.now.addingTimeInterval(3601)
-        let staleProvider = AntigravityProvider(
-            directory: f.directory,
-            bridge: f.bridge,
-            logRoots: [],
-            now: { afterFiveHour },
-            processFinder: { [] },
-            hasLocalInstallation: { false }
-        )
-        #expect(staleProvider.statuslineDataState == .stale)
-        #expect(staleProvider.snapshot?.modelQuotas.count == 2)
-        #expect(staleProvider.snapshot?.modelQuotas.allSatisfy { $0.windowLabel == "7d" } == true)
-
-        let suite = "antigravity-statusline-menubar-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let manager = UsageManager(providers: [staleProvider], backgroundServicesEnabled: false, defaults: defaults)
-        #expect(manager.menuBarText(for: .antigravity) == "7d · 41%")
-
-        // After all buckets expire, snapshot has no active quotas and menu bar text is nil.
-        let afterAllResets = f.now.addingTimeInterval(600_000)
-        let expiredProvider = AntigravityProvider(
-            directory: f.directory,
-            bridge: f.bridge,
-            logRoots: [],
-            now: { afterAllResets },
-            processFinder: { [] },
-            hasLocalInstallation: { false }
-        )
-        let managerExpired = UsageManager(providers: [expiredProvider], backgroundServicesEnabled: false, defaults: defaults)
-        #expect(expiredProvider.snapshot?.modelQuotas.isEmpty == true)
-        #expect(managerExpired.menuBarText(for: .antigravity) == nil)
-    }
-
-    @Test("Local statusline bucket reset notifies observers without refreshing")
-    @MainActor
-    func statuslineLocalResetNotifiesWithoutRefreshing() async throws {
-        let f = try AntigravityStatuslineFixture()
-        defer { f.cleanup() }
-        try f.bridge.enable()
-        let reset = Date.now.addingTimeInterval(0.5).timeIntervalSince1970
-        try f.store.write(f.input(quota: "\"gemini-5h\":{\"remaining_fraction\":0.58,\"resets_at\":\(reset)}"))
+        let date = f.now.addingTimeInterval(age)
+        let count = OSAllocatedUnfairLock(initialState: 0)
         let provider = AntigravityProvider(
-            directory: f.directory,
-            bridge: f.bridge,
-            logRoots: [],
-            processFinder: { [] },
-            hasLocalInstallation: { false }
+            directory: f.directory, logRoots: [], now: { date },
+            processFinder: { [] }, hasLocalInstallation: { false }, hasCLIBinary: { false },
+            cliFetcher: {
+                count.withLock { $0 += 1 }
+                throw AntigravityCLIUsageFetcher.FetchError.unavailable
+            }
         )
-        let invalidations = InvalidationCounter()
-        withObservationTracking {
-            #expect(provider.snapshot?.modelQuotas.count == 1)
-            #expect(provider.statuslineDataState == .valid)
-        } onChange: {
-            Task { await invalidations.record() }
-        }
-        let deadline = Date.now.addingTimeInterval(3)
-        while await invalidations.count == 0 && Date.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(await invalidations.count == 1)
-        #expect(provider.snapshot?.modelQuotas.isEmpty == true)
-        #expect(provider.statuslineDataState == .stale)
+        #expect(provider.isAvailable)
+        #expect(provider.quotaSource == .statusline)
+        #expect(provider.snapshot?.modelQuotas.map(\.windowLabel) == ["5h", "7d", "5h", "7d"])
+        #expect(provider.snapshot?.lastRefreshed == f.now)
+        await provider.refresh(trigger: .automatic)
+        #expect(count.withLock { $0 } == (age < 900 ? 0 : 1))
+        #expect(provider.snapshot?.modelQuotas.count == 4)
         #expect(!provider.isNotificationEligible)
+        await provider.refresh(trigger: .manual)
+        #expect(count.withLock { $0 } == (age < 900 ? 1 : 2))
+        #expect(provider.snapshot?.modelQuotas.count == 4)
+        #expect(!FileManager.default.fileExists(atPath: f.settings.path))
     }
 
-    private actor InvalidationCounter {
-        private(set) var count = 0
-        func record() { count += 1 }
+    private static func sampleQuota(at time: Date, remaining: Double = 0.50) -> UsageSnapshot {
+        var snapshot = UsageSnapshot()
+        snapshot.lastRefreshed = time
+        snapshot.email = "synthetic@example.invalid"
+        snapshot.modelQuotas = [
+            ModelQuota(label: "Gemini · 5h", remainingFraction: remaining, resetsAt: time.addingTimeInterval(60),
+                       windowLabel: "5h", bucketId: "gemini-5h")
+        ]
+        return snapshot
     }
-
 }

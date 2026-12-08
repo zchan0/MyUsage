@@ -70,8 +70,11 @@ struct ClaudeLocalAccountTests {
         try f.bridge.enable()
         try f.store.write(f.input(), now: now)
         let settingsBefore = try Data(contentsOf: f.settings)
-        let provider = ClaudeProvider(directory: f.directory, bridge: f.bridge, logRoots: [],
-                                      accountURL: f.accountURL, now: { now })
+        let provider = ClaudeProvider(directory: f.directory, logRoots: [],
+                                      accountURL: f.accountURL, now: { now },
+                                      client: ClaudeOAuthClient(loadCredentials: { nil }, send: { _, _ in
+            throw URLError(.notConnectedToInternet)
+        }))
         #expect(provider.localAccount == nil)
         for (email, trigger) in [("first@example.com", UsageRefreshTrigger.automatic), ("second@example.com", .manual)] {
             try Data("{\"oauthAccount\":{\"emailAddress\":\"\(email)\",\"organizationType\":\"claude_pro\"}}".utf8)
@@ -82,7 +85,6 @@ struct ClaudeLocalAccountTests {
             #expect(provider.snapshot?.email == nil)
             #expect(provider.snapshot?.planName == nil)
             #expect(provider.snapshot?.lastRefreshed == now)
-            #expect(provider.dataState == .valid)
         }
         try FileManager.default.removeItem(at: f.accountURL)
         await provider.refresh(trigger: .manual)

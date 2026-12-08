@@ -30,136 +30,89 @@ struct LimitNotifierTests {
         #expect(LimitNotifier.Tier.healthy < .crit)
     }
 
-    enum ClaudeSnapshotScenario: CaseIterable {
-        case valid, stale, disconnected, waiting, invalid, disabled
-    }
-
-    @Test("Only valid, enabled Claude snapshots can generate new notifications",
-          arguments: ClaudeSnapshotScenario.allCases)
-    @MainActor
-    func claudeNotificationEligibility(scenario: ClaudeSnapshotScenario) async throws {
+    @Test @MainActor
+    func claudeNotifiesOnlyForUnexpiredWindowsFromSuccessfulManualRefresh() async throws {
         let fixture = try ClaudeStatuslineFixture()
         defer { fixture.cleanup() }
-        try fixture.bridge.enable()
         let now = fixture.now
-        let limits = """
-        "five_hour":{"used_percentage":97,"resets_at":\(now.timeIntervalSince1970 + 3600)},
-        "seven_day":{"used_percentage":97,"resets_at":\(now.timeIntervalSince1970 + 7 * 86400)},
-        "seven_day_fable":{"used_percentage":98}
-        """
-        try Data("""
-        {"cachedUsageUtilization":{"fetchedAtMs":1800000000000,"utilization":{"seven_day_opus":{"utilization":98}}}}
-        """.utf8).write(to: fixture.accountURL)
-        try fixture.store.write(
-            fixture.input(limits: scenario == .waiting ? "" : limits),
-            now: scenario == .stale ? now.addingTimeInterval(-86400) : now
-        )
-        if scenario == .disconnected { try fixture.bridge.disable() }
-        if scenario == .invalid {
-            try ClaudePrivateFiles.atomicWrite(Data("broken".utf8),
-                to: fixture.store.snapshotsDirectory.appendingPathComponent("damaged.json"))
-        }
-        let provider = ClaudeProvider(directory: fixture.directory, bridge: fixture.bridge,
-                                      logRoots: [], accountURL: fixture.accountURL, now: { now })
-        provider.isEnabled = scenario != .disabled
-        let expectedState: ClaudeProvider.DataState = switch scenario {
-        case .valid, .disabled: .valid
-        case .stale: .stale
-        case .disconnected: .notConnected
-        case .waiting: .waiting
-        case .invalid: .invalid
-        }
-        #expect(provider.dataState == expectedState)
-        if scenario != .waiting {
-            // Suppress new alerts without discarding the dated snapshot the UI can still display.
-            #expect(provider.snapshot?.weeklyUsage?.percentUsed == 97)
-            #expect(provider.snapshot?.sessionUsage?.percentUsed == 97)
-        }
-        let observations = LimitNotifier.observations(from: provider)
-        #expect(LimitNotifier.observations(from: [provider]) == observations)
-        #expect(observations.count == (scenario == .valid ? 3 : 0))
-        if scenario == .valid {
-            #expect(observations.last == .init(id: "claude.weekly.fable", providerName: "Claude Code",
-                                               accountLabel: nil, limitName: "Fable weekly limit", percent: 98,
-                                               resetCountdown: nil))
-        }
-
-        let suite = "LimitNotifierTests.ClaudeSnapshot.\(UUID())"
+        try fixture.store.write(fixture.input(), now: now)
+        let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(["claude.weekly": "warn"], forKey: "MyUsage.notifierState")
+        let provider = ClaudeProvider(
+            directory: fixture.directory, logRoots: [], accountURL: fixture.accountURL, now: { now },
+            defaults: defaults, client: ClaudeOAuthClient(loadCredentials: {
+                .init(accessToken: "synthetic", expiresAt: nil, subscriptionType: nil, rateLimitTier: nil)
+            }, version: { "2.1.0" }, send: { _, request in
+                if request.url?.path == "/cdn-cgi/trace" { return claudeTestResponse(request, body: "loc=US") }
+                return claudeTestResponse(request, body: """
+                {"five_hour":{"utilization":97,"resets_at":1800000000},
+                 "seven_day":{"utilization":95,"resets_at":1800000600},
+                 "seven_day_fable":{"utilization":99,"resets_at":1799999999},
+                 "seven_day_haiku":{"utilization":90}}
+                """)
+            })
+        )
+        #expect(LimitNotifier.observations(from: provider, now: now).isEmpty)
+        await provider.refresh(trigger: .manual)
+        #expect(provider.snapshot?.sessionUsage?.percentUsed == 97)
+        #expect(provider.snapshot?.weeklyByModel.count == 2)
+        let observations = LimitNotifier.observations(from: provider, now: now)
+        #expect(observations.map(\.id) == ["claude.weekly", "claude.weekly.haiku"])
+        #expect(LimitNotifier.observations(from: provider, now: now.addingTimeInterval(600)).map(\.id)
+                == ["claude.weekly.haiku"])
+
+        defaults.set(["claude.weekly": "warn", "claude.session": "warn"], forKey: "MyUsage.notifierState")
         let dispatcher = RecordingNotificationDispatcher()
         let notifier = LimitNotifier(center: dispatcher, defaults: defaults)
         await notifier.evaluate(observations: observations, warnThreshold: 80, critThreshold: 95, enabled: true)
-        #expect(state(defaults)["claude.weekly"] == (scenario == .valid ? "crit" : "warn"))
-        #expect((await dispatcher.firstTitle() != nil) == (scenario == .valid))
+        #expect(state(defaults)["claude.weekly"] == "crit")
+        #expect(state(defaults)["claude.session"] == "warn")
+        #expect(await dispatcher.firstTitle() != nil)
+
+        provider.isEnabled = false
+        #expect(LimitNotifier.observations(from: provider, now: now).isEmpty)
     }
 
-    @Test("Only valid, enabled Antigravity statusline snapshots can generate new notifications",
-          arguments: ClaudeSnapshotScenario.allCases)
-    @MainActor
-    func antigravityStatuslineNotificationEligibility(scenario: ClaudeSnapshotScenario) async throws {
+    @Test @MainActor
+    func antigravityNotifiesOnlyForUnexpiredLiveBuckets() async throws {
         let fixture = try AntigravityStatuslineFixture()
         defer { fixture.cleanup() }
-        try fixture.bridge.enable()
         let now = fixture.now
-        let quota = """
-        "gemini-5h":{"remaining_fraction":0.03,"resets_at":\(now.timeIntervalSince1970 + 3600)},
-        "gemini-weekly":{"remaining_fraction":0.03,"resets_at":\(now.timeIntervalSince1970 + 7 * 86400)}
-        """
-        try fixture.store.write(
-            fixture.input(quota: scenario == .waiting ? "" : quota),
-            now: scenario == .stale ? now.addingTimeInterval(-86400) : now
-        )
-        if scenario == .disconnected { try fixture.bridge.disable() }
-        if scenario == .invalid {
-            try ClaudePrivateFiles.atomicWrite(
-                Data("broken".utf8),
-                to: fixture.store.snapshotsDirectory.appendingPathComponent("damaged.json")
-            )
-        }
+        try fixture.store.write(fixture.input(), now: now)
         let provider = AntigravityProvider(
-            directory: fixture.directory,
-            bridge: fixture.bridge,
-            logRoots: [],
-            now: { now },
-            processFinder: { [] },
-            hasLocalInstallation: { false }
+            directory: fixture.directory, logRoots: [], now: { now }, processFinder: { [] },
+            hasLocalInstallation: { false }, hasCLIBinary: { true }, cliFetcher: {
+                var snapshot = UsageSnapshot()
+                snapshot.lastRefreshed = now
+                snapshot.modelQuotas = [
+                    .init(label: "Expired", remainingFraction: 0.01, resetsAt: now, bucketId: "expired"),
+                    .init(label: "Active", remainingFraction: 0.03, resetsAt: now.addingTimeInterval(60),
+                          bucketId: "active"),
+                    .init(label: "Unused timer", remainingFraction: 0.95, resetsAt: nil, bucketId: "no-reset")
+                ]
+                return snapshot
+            }
         )
-        provider.isEnabled = scenario != .disabled
-        let expectedState: StatuslineDataState = switch scenario {
-        case .valid, .disabled: .valid
-        case .stale: .stale
-        case .disconnected: .notConnected
-        case .waiting: .waiting
-        case .invalid: .invalid
-        }
-        #expect(provider.statuslineDataState == expectedState)
-        if scenario != .waiting {
-            #expect(provider.snapshot?.modelQuotas.count == 2)
-        }
-        let observations = LimitNotifier.observations(from: provider)
-        #expect(LimitNotifier.observations(from: [provider]) == observations)
-        #expect(observations.count == (scenario == .valid ? 2 : 0))
-
-        let suite = "LimitNotifierTests.AntigravityStatusline.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(["antigravity.model.gemini-weekly": "warn"], forKey: "MyUsage.notifierState")
-        let dispatcher = RecordingNotificationDispatcher()
-        let notifier = LimitNotifier(center: dispatcher, defaults: defaults)
-        await notifier.evaluate(observations: observations, warnThreshold: 80, critThreshold: 95, enabled: true)
-        #expect(state(defaults)["antigravity.model.gemini-weekly"] == (scenario == .valid ? "crit" : "warn"))
-        #expect((await dispatcher.firstTitle() != nil) == (scenario == .valid))
+        #expect(LimitNotifier.observations(from: provider, now: now).isEmpty)
+        await provider.refresh(trigger: .manual)
+        #expect(provider.snapshot?.modelQuotas.count == 3)
+        #expect(provider.isNotificationEligible)
+        #expect(LimitNotifier.observations(from: provider, now: now).map(\.id)
+                == ["antigravity.model.active", "antigravity.model.no-reset"])
+        #expect(LimitNotifier.observations(from: provider, now: now.addingTimeInterval(60)).map(\.id)
+                == ["antigravity.model.no-reset"])
+        provider.isEnabled = false
+        #expect(LimitNotifier.observations(from: provider, now: now).isEmpty)
     }
 
-    @Test("Claude requires verified source state; other built-in notification inputs are preserved")
+    @Test("Claude and Antigravity require verified source state")
     @MainActor
-    func sourceStateRequirementIsSpecificToClaude() {
+    func scopedProvidersRequireVerifiedSourceState() {
         for kind in ProviderKind.allCases {
             let provider = SnapshotProvider(kind: kind)
             let observations = LimitNotifier.observations(from: provider)
-            #expect(observations.count == (kind == .claude ? 0 : 1))
+            #expect(observations.count == (kind == .claude || kind == .antigravity ? 0 : 1))
         }
     }
 

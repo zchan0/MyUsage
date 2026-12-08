@@ -202,11 +202,6 @@ struct SettingsView: View {
     @ViewBuilder
     private func sidebarAccessory(for section: Section) -> some View {
         switch section {
-        case .providers where hasProviderAttention:
-            Circle()
-                .fill(palette.warnFill)
-                .frame(width: 7, height: 7)
-                .help("A statusline integration needs attention")
         case .about where updateChecker.updateAvailable != nil:
             Circle()
                 .fill(Color.accentColor)
@@ -215,18 +210,6 @@ struct SettingsView: View {
         default:
             EmptyView()
         }
-    }
-
-    private var hasProviderAttention: Bool {
-        if let claude = manager.providers.first(where: { $0 is ClaudeProvider }) as? ClaudeProvider,
-           claude.bridgeState == .appMoved || claude.bridgeState == .modifiedExternally {
-            return true
-        }
-        if let antigravity = manager.providers.first(where: { $0 is AntigravityProvider }) as? AntigravityProvider,
-           antigravity.statuslineBridgeState == .appMoved || antigravity.statuslineBridgeState == .modifiedExternally {
-            return true
-        }
-        return false
     }
 
     // MARK: - Detail Router
@@ -323,7 +306,7 @@ struct SettingsView: View {
             SettingsCard("Refresh") {
                 SettingsRow(
                     "Polling interval",
-                    caption: "How often active providers refresh. Local statusline sources never make network requests."
+                    caption: "How often active providers refresh. Claude quota updates on manual refresh."
                 ) {
                     Picker("", selection: $mgr.refreshInterval) {
                         ForEach(RefreshInterval.allCases) { interval in
@@ -467,11 +450,6 @@ struct SettingsView: View {
                     .controlSize(.small)
                 }
             }
-
-            Text("Statusline integrations wrap each CLI's statusLine command without altering other settings. Snapshots stay local on this Mac.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 4)
         }
     }
 
@@ -526,10 +504,7 @@ struct SettingsView: View {
             }
 
             if let claude = provider as? ClaudeProvider {
-                StatuslineStripFactory.claude(claude)
-                    .padding(.leading, 38)
-            } else if let antigravity = provider as? AntigravityProvider {
-                StatuslineStripFactory.antigravity(antigravity)
+                ClaudeNetworkGuardStrip(claude: claude)
                     .padding(.leading, 38)
             }
         }
@@ -577,14 +552,6 @@ struct SettingsView: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-        } else if let claude = provider as? ClaudeProvider {
-            Text(claude.stateLabel)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-        } else if let antigravity = provider as? AntigravityProvider, antigravity.quotaSource == .statusline {
-            Text(antigravity.statuslineStateLabel)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
         } else if provider.isAvailable {
             HStack(spacing: 5) {
                 Circle()
@@ -656,7 +623,7 @@ struct SettingsView: View {
                 }
             }
 
-            Text("Only active, valid snapshots generate notifications. Stale, waiting, or disconnected statusline receipts are excluded.")
+            Text("Claude and Antigravity quota notifications use active windows from a successful quota refresh.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 4)
@@ -1042,3 +1009,39 @@ private extension URL {
         .environment(UpdateChecker())
 }
 #endif
+
+
+private struct ClaudeNetworkGuardStrip: View {
+    @Bindable var claude: ClaudeProvider
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle("Verify region before refresh", isOn: $claude.networkGuardEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            if claude.networkGuardEnabled {
+                TextField("Allowed regions", text: $claude.allowedRegionsText,
+                          prompt: Text(ClaudeNetworkGuardSettings.defaultRegions))
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .help("Enter allowed country codes such as US, JP, or SG.")
+            }
+            Text("Manual refresh only · " + status)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+        .font(.system(size: 11))
+    }
+
+    private var status: String {
+        if claude.preflightFailed { return "Last check failed" }
+        guard let check = claude.lastPreflight else { return "Not checked yet" }
+        return (check.allowed ? "Last check: " : "Blocked: ") + check.route
+    }
+}
+
+#Preview("Claude Network Guard") {
+    ClaudeNetworkGuardStrip(claude: ClaudeProvider())
+        .padding()
+        .frame(width: 350)
+}

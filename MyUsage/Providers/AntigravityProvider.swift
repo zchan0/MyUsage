@@ -253,36 +253,20 @@ struct AntigravityModelConfigsResponse: Codable, Sendable {
 
 // MARK: - Antigravity Provider
 
-/// Antigravity usage provider — discovers the local language server process
-/// spawned by Antigravity 2.0, Antigravity IDE, or the `agy` CLI, and supports
-/// an opt-in local statusline fallback from Antigravity CLI (`agy`).
-///
-/// Primary live quota source is `RetrieveUserQuotaSummary` (grouped 5h / 7d rolling
-/// buckets), enriched with account identity & tier from `GetUserStatus`, with
-/// automatic fallback to legacy `GetUserStatus.clientModelConfigs` and
-/// `GetCommandModelConfigs`. When live process RPC is unavailable (for example,
-/// Antigravity 2.34+ hardened stdin bridge tokens or CLI-only sessions), MyUsage
-/// reads private local statusline snapshots written by `--antigravity-statusline`.
+/// Reads live Antigravity quota through local RPC or the agy usage command.
 @Observable
 @MainActor
 final class AntigravityProvider: BuiltinUsageProvider {
-    typealias DataState = StatuslineDataState
-
-    enum QuotaSource: String, Sendable, Equatable {
-        case none
-        case liveProcess
-        case statusline
+    enum QuotaSource: Equatable {
+        case none, liveProcess, cli, statusline, cached
     }
 
     let kind = ProviderKind.antigravity
     var isEnabled = true
     private(set) var isLoading = false
 
-    let bridge: AntigravityStatuslineBridge
     private let store: AntigravityStatuslineStore
-
-    /// An age policy for local statusline receipts, never a claim about server freshness.
-    nonisolated static let staleAfter: TimeInterval = 15 * 60
+    private let cache: AntigravityQuotaCacheStore
 
     // MARK: - Constants
 
@@ -311,22 +295,22 @@ final class AntigravityProvider: BuiltinUsageProvider {
     private var connectPort: Int?
     private var connectScheme: String?
     private var csrfToken: String?
-    private var liveSnapshot: UsageSnapshot?
-    private var liveError: String?
-    private var runningTokenlessProcess: AntigravityProcessInfo?
-    private var lastRefreshDate: Date?
-    private var hasLiveDetection = false
-    private(set) var statuslineReceipt: AntigravityStatuslineSnapshot?
-    private var statuslineConnected = false
-    private(set) var statuslineBridgeState: StatuslineBridgeState = .notInstalled
-    private var statuslineReadIssue: String?
-    private var timeRevision = 0
-    @ObservationIgnored private var transitionTask: Task<Void, Never>?
+    private var capturedQuota: (snapshot: UsageSnapshot, source: QuotaSource)?
+    private(set) var error: String?
+    private var detectedProcess = false
+    private var statuslineReceipt: AntigravityStatuslineSnapshot?
+    private var prefersStatusline = false
     private var localUsage: LocalUsageReport?
+    private var lastLocalScanAt: Date?
+    private var lastCLIFetchAttempt: Date?
+    private let cliAutoCooldown: TimeInterval
     private let logRoots: [URL]
     private let now: @Sendable () -> Date
     private let processFinder: @Sendable () async -> [AntigravityProcessInfo]
+    private let desktopFetcher: (@Sendable ([AntigravityProcessInfo]) async -> UsageSnapshot?)?
+    private let cliFetcher: @Sendable () async throws -> UsageSnapshot
     private let hasLocalInstallation: @Sendable () -> Bool
+    private let hasCLIBinary: @Sendable () -> Bool
     private let pricingProvider: @Sendable () async -> ModelPricingCatalog
 
     // MARK: - Constants (paths)
@@ -339,8 +323,9 @@ final class AntigravityProvider: BuiltinUsageProvider {
             "\(home)/Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
             "\(home)/Library/Application Support/Antigravity",
             "/Applications/Antigravity.app",
+            "/Applications/Antigravity IDE.app",
             "\(home)/Applications/Antigravity.app",
-            "\(home)/Library/Application Support/Windsurf/User/globalStorage/state.vscdb",
+            "\(home)/Applications/Antigravity IDE.app",
         ]
     }()
 
@@ -353,149 +338,57 @@ final class AntigravityProvider: BuiltinUsageProvider {
 
     init(
         directory: URL = AntigravityStatuslineStore.defaultDirectory,
-        bridge: AntigravityStatuslineBridge? = nil,
+        cacheDirectory: URL? = nil,
         logRoots: [URL]? = nil,
         now: @escaping @Sendable () -> Date = { .now },
         processFinder: (@Sendable () async -> [AntigravityProcessInfo])? = nil,
         hasLocalInstallation: (@Sendable () -> Bool)? = nil,
-        pricingProvider: (@Sendable () async -> ModelPricingCatalog)? = nil
+        pricingProvider: (@Sendable () async -> ModelPricingCatalog)? = nil,
+        cliAutoCooldown: TimeInterval = 15 * 60,
+        hasCLIBinary: @escaping @Sendable () -> Bool = { AntigravityCLIUsageFetcher.resolveBinary() != nil },
+        cliFetcher: (@Sendable () async throws -> UsageSnapshot)? = nil,
+        desktopFetcher: (@Sendable ([AntigravityProcessInfo]) async -> UsageSnapshot?)? = nil
     ) {
         self.store = AntigravityStatuslineStore(directory: directory)
-        self.bridge = bridge ?? AntigravityStatuslineBridge(directory: directory)
+        self.cache = AntigravityQuotaCacheStore(directory: cacheDirectory ?? directory.deletingLastPathComponent())
         self.logRoots = logRoots ?? AntigravityLogParser.defaultRoots()
         self.now = now
         self.processFinder = processFinder ?? { await ProcessHelper.findAntigravityProcesses() }
         self.hasLocalInstallation = hasLocalInstallation ?? { Self.detectedInstallationPath != nil }
         self.pricingProvider = pricingProvider ?? { await ModelPricingStore.shared.catalog() }
-        detectAvailability()
+        self.cliAutoCooldown = cliAutoCooldown
+        self.hasCLIBinary = hasCLIBinary
+        self.cliFetcher = cliFetcher ?? { try await AntigravityCLIUsageFetcher.shared.fetch(now: now) }
+        self.desktopFetcher = desktopFetcher
+        if let quota = cache.load() { capturedQuota = (quota, .cached) }
         readLocalStatuslineQuota()
     }
 
-    deinit { transitionTask?.cancel() }
-
-    // MARK: - Derived State
-
     var isAvailable: Bool {
-        hasLiveDetection
-            || statuslineConnected
-            || statuslineReceipt != nil
-            || statuslineReadIssue != nil
-            || localUsage != nil
-    }
-
-    var statuslineDataState: StatuslineDataState {
-        _ = timeRevision
-        if statuslineReadIssue != nil { return .invalid }
-        guard statuslineConnected else { return .notConnected }
-        guard let receipt = statuslineReceipt else { return .waiting }
-        guard !receipt.quotas.isEmpty else { return .waiting }
-        let current = now().timeIntervalSince1970
-        let age = current - receipt.receivedAt
-        if age < -60 || age > Self.staleAfter
-            || receipt.quotas.contains(where: { ($0.resetsAt ?? .infinity) <= current }) {
-            return .stale
-        }
-        return .valid
+        detectedProcess || capturedQuota != nil || statuslineReceipt != nil || localUsage != nil
+            || hasLocalInstallation() || hasCLIBinary()
     }
 
     var quotaSource: QuotaSource {
-        if liveSnapshot != nil { return .liveProcess }
-        if statuslineConnected || statuslineReceipt != nil || statuslineReadIssue != nil {
-            return .statusline
-        }
-        return .none
+        if prefersStatusline, statuslineReceipt != nil { return .statusline }
+        return capturedQuota?.source ?? (statuslineReceipt == nil ? .none : .statusline)
     }
 
     var isNotificationEligible: Bool {
-        guard isEnabled else { return false }
-        switch quotaSource {
-        case .liveProcess:
-            return liveError == nil && !(liveSnapshot?.modelQuotas.isEmpty ?? true)
-        case .statusline:
-            return statuslineDataState == .valid
-        case .none:
-            return false
-        }
+        isEnabled && error == nil && (quotaSource == .liveProcess || quotaSource == .cli)
+            && !(capturedQuota?.snapshot.modelQuotas.isEmpty ?? true)
     }
 
-    var statuslineIssue: String? { statuslineReadIssue }
-
-    var statuslineStateLabel: String {
-        switch statuslineDataState {
-        case .notConnected: "Statusline not connected"
-        case .waiting: "Waiting for first quota data"
-        case .valid: "Local statusline snapshot"
-        case .stale: "Old statusline snapshot"
-        case .invalid: "Statusline data unavailable"
-        }
-    }
-
-    var statuslineSourceMessage: String {
-        var message = statuslineStateLabel + ". "
-        if let receipt = statuslineReceipt {
-            let date = Date(timeIntervalSince1970: receipt.receivedAt)
-            message += "Received locally \(date.formatted(date: .abbreviated, time: .standard)). "
-        }
-        if let statuslineReadIssue { message += statuslineReadIssue + " " }
-        switch statuslineDataState {
-        case .notConnected:
-            message += "Enable in Settings → Providers to read quota from Antigravity CLI (agy). "
-        case .waiting:
-            message += "Quota appears after an Antigravity CLI (agy) statusLine update reports quota buckets. "
-        case .stale:
-            message += "No new quota data; expired buckets are hidden. "
-        case .valid, .invalid:
-            break
-        }
-        message += "Server sample time is not provided. Statusline refresh reads local files only."
-        return message
-    }
-
-    var error: String? {
-        switch quotaSource {
-        case .liveProcess:
-            return liveError
-        case .statusline:
-            return statuslineDataState == .valid ? nil : statuslineSourceMessage
-        case .none:
-            return liveError
-        }
-    }
-
-    /// Re-evaluate statusline bucket resets at read time so expired buckets cannot remain current limits.
     var snapshot: UsageSnapshot? {
-        _ = timeRevision
-        switch quotaSource {
-        case .liveProcess:
-            guard var result = liveSnapshot else { return nil }
-            result.localUsage = localUsage
-            return result
-        case .statusline:
-            var result = statuslineReceipt.map { Self.mapStatuslineToSnapshot($0, now: now()) } ?? UsageSnapshot()
-            if result.planName == nil, let version = runningTokenlessProcess?.ideVersion {
-                result.planName = "Antigravity \(version)"
-            }
-            result.localUsage = localUsage
-            return result
-        case .none:
-            if let localUsage {
-                var result = UsageSnapshot()
-                result.planName = runningTokenlessProcess?.ideVersion.map { "Antigravity \($0)" }
-                result.lastRefreshed = lastRefreshDate ?? now()
-                result.localUsage = localUsage
-                return result
-            }
-            if let process = runningTokenlessProcess {
-                var result = UsageSnapshot()
-                result.planName = process.ideVersion.map { "Antigravity \($0)" }
-                result.lastRefreshed = lastRefreshDate ?? now()
-                return result
-            }
-            return nil
-        }
+        let quota = quotaSource == .statusline
+            ? statuslineReceipt.map { Self.mapStatuslineToSnapshot($0) }
+            : capturedQuota?.snapshot
+        guard quota != nil || localUsage != nil else { return nil }
+        var result = quota ?? UsageSnapshot()
+        if quota == nil, let lastLocalScanAt { result.lastRefreshed = lastLocalScanAt }
+        result.localUsage = localUsage
+        return result
     }
-
-    // MARK: - UsageProvider
 
     func refresh() async { await refresh(trigger: .automatic) }
 
@@ -505,45 +398,89 @@ final class AntigravityProvider: BuiltinUsageProvider {
         defer { isLoading = false }
 
         readLocalStatuslineQuota()
+        let scanDate = now()
+        async let report = Self.scanLocalUsage(roots: logRoots, date: scanDate, pricingProvider: pricingProvider)
+        await refreshQuota(trigger: trigger)
+        let scanned = await report
+        localUsage = scanned.summary30d.totalTokens > 0 ? scanned : nil
+        lastLocalScanAt = scanDate
+    }
 
-        let roots = logRoots
-        let date = now()
-        let fetchPricing = pricingProvider
-        lastRefreshDate = date
-        async let localReportTask = Task.detached(priority: .utility) {
-            let pricing: ModelPricingCatalog = roots.isEmpty ? .bundledFallback : await fetchPricing()
-            return AntigravityLogParser.scanLocalUsage(roots: roots, now: date, pricing: pricing)
-        }.value
+    @concurrent
+    private nonisolated static func scanLocalUsage(
+        roots: [URL], date: Date, pricingProvider: @Sendable () async -> ModelPricingCatalog
+    ) async -> LocalUsageReport {
+        let pricing: ModelPricingCatalog = roots.isEmpty ? .bundledFallback : await pricingProvider()
+        return AntigravityLogParser.scanLocalUsage(roots: roots, now: date, pricing: pricing)
+    }
 
-        // 1. Discover running language_server process(es)
-        DebugLog.info("[1/4] Finding Antigravity process…")
+    private func refreshQuota(trigger: UsageRefreshTrigger) async {
         let processes = await processFinder()
-        let scannedLocalUsage = await localReportTask
-        let activeLocalUsage = scannedLocalUsage.summary30d.totalTokens > 0 ? scannedLocalUsage : nil
-        localUsage = activeLocalUsage
-
-        guard !processes.isEmpty else {
-            clearConnection()
-            liveSnapshot = nil
-            runningTokenlessProcess = nil
-            hasLiveDetection = hasLocalInstallation()
-            liveError = "Antigravity not running"
-            DebugLog.info("[1/4] No Antigravity process found")
-            return
-        }
-
-        hasLiveDetection = true
-
+        detectedProcess = !processes.isEmpty
         let authenticated = processes.filter(\.hasCSRFToken)
-        guard !authenticated.isEmpty else {
+        if !authenticated.isEmpty {
+            let desktop: UsageSnapshot?
+            if let desktopFetcher {
+                desktop = await desktopFetcher(authenticated)
+            } else {
+                desktop = await fetchDesktopQuota(authenticated)
+            }
+            if let desktop, !desktop.modelQuotas.isEmpty {
+                accept(desktop, source: .liveProcess)
+                return
+            }
+        } else {
             clearConnection()
-            liveSnapshot = nil
-            runningTokenlessProcess = processes.first
-            liveError = Self.tokenlessStatusMessage(for: processes.first)
-            DebugLog.info("[1/4] Antigravity is running without --csrf_token (pid=\(processes.first?.pid ?? -1), version=\(processes.first?.ideVersion ?? "unknown"))")
-            return
         }
 
+        guard !Task.isCancelled else { return }
+        let date = now()
+        if trigger == .automatic {
+            if let receipt = statuslineReceipt, !receipt.quotas.isEmpty {
+                let age = date.timeIntervalSince1970 - receipt.receivedAt
+                if age >= 0, age < 15 * 60 {
+                    prefersStatusline = true
+                    error = nil
+                    return
+                }
+            }
+            if let lastCLIFetchAttempt, date.timeIntervalSince(lastCLIFetchAttempt) < cliAutoCooldown {
+                return
+            }
+        }
+
+        lastCLIFetchAttempt = date
+        do {
+            let snapshot = try await cliFetcher()
+            guard !snapshot.modelQuotas.isEmpty else { throw AntigravityCLIUsageFetcher.FetchError.commandFailed }
+            accept(snapshot, source: .cli)
+        } catch is CancellationError {
+            return
+        } catch {
+            let failure = error as? AntigravityCLIUsageFetcher.FetchError ?? .commandFailed
+            self.error = failure.localizedDescription
+        }
+    }
+
+    private func accept(_ snapshot: UsageSnapshot, source: QuotaSource) {
+        capturedQuota = (snapshot, source)
+        prefersStatusline = false
+        error = nil
+        do {
+            try cache.save(snapshot)
+        } catch {
+            Logger.general.error("Could not save the Antigravity quota cache.")
+        }
+    }
+
+    private func readLocalStatuslineQuota() {
+        if let receipt = (try? store.read())?.latest, !receipt.quotas.isEmpty || statuslineReceipt == nil {
+            statuslineReceipt = receipt
+        }
+    }
+
+    private func fetchDesktopQuota(_ authenticated: [AntigravityProcessInfo]) async -> UsageSnapshot? {
+        defer { csrfToken = nil }
         // Prioritize the previously connected PID if it is still running.
         let orderedProcesses: [AntigravityProcessInfo]
         if let cachedPid = connectedPid,
@@ -554,128 +491,38 @@ final class AntigravityProvider: BuiltinUsageProvider {
             orderedProcesses = authenticated
         }
 
-        var lastFailure: String = "Could not find language server port"
-
         for processInfo in orderedProcesses {
-            guard let token = processInfo.csrfToken, !token.isEmpty else { continue }
-            if connectedPid != processInfo.pid {
-                clearConnection()
-            }
+            guard !Task.isCancelled, let token = processInfo.csrfToken else { continue }
+            if connectedPid != processInfo.pid { clearConnection() }
             csrfToken = token
-            DebugLog.info("[1/4] Trying pid=\(processInfo.pid) httpsPort=\(processInfo.httpsPort.map(String.init) ?? "nil") httpPort=\(processInfo.httpPort.map(String.init) ?? "nil") csrf=\(String(token.prefix(8)))…")
 
-            // 2. Discover connect port (may preload RetrieveUserQuotaSummary during probe)
             var preloadedSummaryData: Data?
             if connectPort == nil {
-                DebugLog.info("[2/4] Discovering connect port…")
-                if let discovered = await discoverConnectPort(process: processInfo, token: token) {
-                    connectedPid = processInfo.pid
-                    connectPort = discovered.port
-                    connectScheme = discovered.scheme
-                    preloadedSummaryData = discovered.preloadedSummaryData
-                    DebugLog.info("[2/4] Connect port: \(discovered.port) (\(discovered.scheme))")
-                } else {
-                    DebugLog.info("[2/4] Failed to discover any port for pid=\(processInfo.pid)")
-                    continue
-                }
+                guard let discovered = await discoverConnectPort(process: processInfo, token: token) else { continue }
+                connectedPid = processInfo.pid
+                connectPort = discovered.port
+                connectScheme = discovered.scheme
+                preloadedSummaryData = discovered.preloadedSummaryData
             }
 
             guard let port = connectPort else { continue }
-
-            // 3. Fetch RetrieveUserQuotaSummary (new Antigravity) + GetUserStatus (identity + legacy fallback)
-            DebugLog.info("[3/4] Fetching quota summary & user status on port \(port)…")
-            let summaryResponse = await fetchQuotaSummaryBestEffort(port: port, preloadedData: preloadedSummaryData)
-            var statusResponse: AntigravityUserStatusResponse?
-            var statusError: Error?
-            do {
-                statusResponse = try await fetchUserStatus(port: port)
-            } catch {
-                statusError = error
-                DebugLog.info("[3/4] GetUserStatus failed: \(error)")
+            let summary = await fetchQuotaSummaryBestEffort(port: port, preloadedData: preloadedSummaryData)
+            let status = try? await fetchUserStatus(port: port)
+            var mapped = Self.mapToSnapshot(quotaSummary: summary, userStatus: status)
+            if mapped.modelQuotas.isEmpty, let configs = try? await fetchModelConfigs(port: port) {
+                mapped.modelQuotas = Self.mapConfigsToSnapshot(configs).modelQuotas
             }
-
-            if summaryResponse != nil || statusResponse != nil {
-                let mapped = Self.mapToSnapshot(quotaSummary: summaryResponse, userStatus: statusResponse)
-                if !mapped.modelQuotas.isEmpty || mapped.planName != nil || mapped.email != nil {
-                    liveSnapshot = mapped
-                    runningTokenlessProcess = nil
-                    liveError = nil
-                    DebugLog.info("[3/4] Success — \(mapped.modelQuotas.count) quota(s), plan=\(mapped.planName ?? "nil")")
-                    return
-                }
+            if !mapped.modelQuotas.isEmpty {
+                mapped.lastRefreshed = now()
+                return mapped
             }
-
-            // 4. Fallback to GetCommandModelConfigs
-            DebugLog.info("[4/4] Falling back to GetCommandModelConfigs…")
-            do {
-                let configsResponse = try await fetchModelConfigs(port: port)
-                let mapped = Self.mapConfigsToSnapshot(configsResponse)
-                liveSnapshot = mapped
-                runningTokenlessProcess = nil
-                liveError = nil
-                DebugLog.info("[4/4] Fallback success — \(mapped.modelQuotas.count) model(s)")
-                return
-            } catch {
-                clearConnection()
-                lastFailure = (statusError ?? error).localizedDescription
-                DebugLog.info("[4/4] Fallback also failed: \(error)")
-            }
+            clearConnection()
         }
-
-        liveSnapshot = nil
-        runningTokenlessProcess = nil
-        liveError = lastFailure
-    }
-
-    // MARK: - Local Statusline Reading
-
-    private func readLocalStatuslineQuota() {
-        defer { scheduleTimeTransition() }
-        let state = bridge.integrationState
-        statuslineBridgeState = state
-        statuslineConnected = (state == .installed || state == .appMoved)
-        statuslineReadIssue = state == .modifiedExternally
-            ? "The configured Antigravity CLI statusLine no longer matches MyUsage. Your configuration was preserved."
-            : nil
-        do {
-            let read = try store.read()
-            statuslineReceipt = read.latest
-            if read.hasInvalidFiles {
-                statuslineReadIssue = "Some local snapshots are damaged or unsupported."
-            }
-        } catch {
-            statuslineReceipt = nil
-            statuslineReadIssue = error.localizedDescription
-        }
-    }
-
-    /// Expire statusline UI/menu-bar values even with automatic polling disabled.
-    /// This only advances local state; it never launches or probes external processes.
-    private func scheduleTimeTransition() {
-        transitionTask?.cancel()
-        guard let receipt = statuslineReceipt else { return }
-        let current = now().timeIntervalSince1970
-        var boundaries: [Double] = [
-            receipt.receivedAt + Self.staleAfter + 0.01,
-            receipt.receivedAt - 60
-        ]
-        boundaries.append(contentsOf: receipt.quotas.compactMap(\.resetsAt))
-        guard let next = boundaries.filter({ $0 > current }).min() else { return }
-        transitionTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(next - current)) } catch { return }
-            guard let self else { return }
-            self.timeRevision += 1
-            self.scheduleTimeTransition()
-        }
-    }
-
-    // MARK: - Detection
-
-    private func detectAvailability() {
-        hasLiveDetection = hasLocalInstallation()
+        return nil
     }
 
     private func clearConnection() {
+        csrfToken = nil
         connectedPid = nil
         connectPort = nil
         connectScheme = nil
@@ -687,14 +534,6 @@ final class AntigravityProvider: BuiltinUsageProvider {
         let port: Int
         let scheme: String
         let preloadedSummaryData: Data?
-    }
-
-    nonisolated static func tokenlessStatusMessage(for process: AntigravityProcessInfo?) -> String {
-        let appLabel = process?.ideVersion.map { "Antigravity \($0)" } ?? "Antigravity"
-        if process?.usesStdinBridgeToken == true {
-            return "\(appLabel) is running, but uses a private stdin token; local quota API is unavailable."
-        }
-        return "\(appLabel) is running, but does not expose a local quota token."
     }
 
     private func discoverConnectPort(process: AntigravityProcessInfo, token: String) async -> DiscoveredPort? {
@@ -711,20 +550,17 @@ final class AntigravityProvider: BuiltinUsageProvider {
 
         // Probe explicit CLI ports first before paying for `lsof`.
         for candidate in candidates {
-            DebugLog.info("  Probing explicit port \(candidate.port)…")
             if let probed = await probePort(candidate.port, token: token, schemes: candidate.schemes) {
                 return probed
             }
         }
 
         let listeningPorts = await ProcessHelper.findListeningPorts(pid: process.pid)
-        DebugLog.info("  lsof found \(listeningPorts.count) listening port(s): \(listeningPorts)")
         let remainingPorts = listeningPorts.filter { seen.insert($0).inserted }
 
         let probeTask = Task<DiscoveredPort?, Never> {
             for port in remainingPorts {
                 if Task.isCancelled { break }
-                DebugLog.info("  Probing listening port \(port)…")
                 if let probed = await probePort(port, token: token, schemes: ["https", "http"]) {
                     return probed
                 }
@@ -734,7 +570,6 @@ final class AntigravityProvider: BuiltinUsageProvider {
 
         let timeoutTask = Task {
             try? await Task.sleep(for: .seconds(15))
-            DebugLog.info("  Port probing timed out (15s)")
             probeTask.cancel()
         }
 
@@ -763,7 +598,6 @@ final class AntigravityProvider: BuiltinUsageProvider {
                 token: token
             ) {
                 if summaryResult.statusCode == 200 {
-                    DebugLog.info("  Port \(port) responded 200 to RetrieveUserQuotaSummary via \(scheme)")
                     return DiscoveredPort(port: port, scheme: scheme, preloadedSummaryData: summaryResult.data)
                 }
                 if summaryResult.statusCode == 404 || summaryResult.statusCode == 501 {
@@ -774,7 +608,6 @@ final class AntigravityProvider: BuiltinUsageProvider {
                         path: Self.getUnleashDataPath,
                         token: token
                     ), unleash.statusCode == 200 {
-                        DebugLog.info("  Port \(port) responded 200 to GetUnleashData via \(scheme)")
                         return DiscoveredPort(port: port, scheme: scheme, preloadedSummaryData: nil)
                     }
                 }
@@ -784,7 +617,6 @@ final class AntigravityProvider: BuiltinUsageProvider {
                 path: Self.getUnleashDataPath,
                 token: token
             ), unleash.statusCode == 200 {
-                DebugLog.info("  Port \(port) responded 200 to GetUnleashData via \(scheme)")
                 return DiscoveredPort(port: port, scheme: scheme, preloadedSummaryData: nil)
             }
         }
@@ -811,7 +643,6 @@ final class AntigravityProvider: BuiltinUsageProvider {
             let response = try await Self.sendInsecureRawRequest(request)
             return (response.statusCode, response.data)
         } catch {
-            DebugLog.info("  Probe \(scheme)://…:\(port)\(path) failed: \(error.localizedDescription)")
             return nil
         }
     }
@@ -819,24 +650,17 @@ final class AntigravityProvider: BuiltinUsageProvider {
     // MARK: - API Calls
 
     private func fetchQuotaSummaryBestEffort(port: Int, preloadedData: Data?) async -> AntigravityQuotaSummaryResponse? {
-        if let preloadedData {
-            DebugLog.info("  RetrieveUserQuotaSummary (preloaded, \(preloadedData.count) bytes)")
-            if let decoded = try? JSONDecoder().decode(AntigravityQuotaSummaryResponse.self, from: preloadedData),
-               !decoded.resolvedGroups.isEmpty {
-                return decoded
-            }
+        if let preloadedData,
+           let decoded = try? JSONDecoder().decode(AntigravityQuotaSummaryResponse.self, from: preloadedData),
+           !decoded.resolvedGroups.isEmpty {
+            return decoded
         }
 
         for body in [Self.emptyBody, Self.requestBody] {
-            do {
-                let data = try await makeRequest(port: port, path: Self.retrieveQuotaSummaryPath, body: body)
-                DebugLog.info("  RetrieveUserQuotaSummary raw (\(data.count) bytes): \(String(data: data.prefix(500), encoding: .utf8) ?? "<binary>")")
-                let decoded = try JSONDecoder().decode(AntigravityQuotaSummaryResponse.self, from: data)
-                if !decoded.resolvedGroups.isEmpty {
-                    return decoded
-                }
-            } catch {
-                DebugLog.info("  RetrieveUserQuotaSummary failed: \(error)")
+            if let data = try? await makeRequest(port: port, path: Self.retrieveQuotaSummaryPath, body: body),
+               let decoded = try? JSONDecoder().decode(AntigravityQuotaSummaryResponse.self, from: data),
+               !decoded.resolvedGroups.isEmpty {
+                return decoded
             }
         }
         return nil
@@ -844,13 +668,11 @@ final class AntigravityProvider: BuiltinUsageProvider {
 
     private func fetchUserStatus(port: Int) async throws -> AntigravityUserStatusResponse {
         let data = try await makeRequest(port: port, path: Self.getUserStatusPath, body: Self.requestBody)
-        DebugLog.info("  GetUserStatus raw (\(data.count) bytes): \(String(data: data.prefix(500), encoding: .utf8) ?? "<binary>")")
         return try JSONDecoder().decode(AntigravityUserStatusResponse.self, from: data)
     }
 
     private func fetchModelConfigs(port: Int) async throws -> AntigravityModelConfigsResponse {
         let data = try await makeRequest(port: port, path: Self.getModelConfigsPath, body: Self.requestBody)
-        DebugLog.info("  GetModelConfigs raw (\(data.count) bytes): \(String(data: data.prefix(500), encoding: .utf8) ?? "<binary>")")
         return try JSONDecoder().decode(AntigravityModelConfigsResponse.self, from: data)
     }
 
@@ -899,6 +721,9 @@ final class AntigravityProvider: BuiltinUsageProvider {
         config.timeoutIntervalForRequest = request.timeoutInterval
         config.timeoutIntervalForResource = request.timeoutInterval
         config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
 
         let delegate = LocalhostSessionDelegate()
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -967,21 +792,18 @@ final class AntigravityProvider: BuiltinUsageProvider {
     }
 
     nonisolated static func mapStatuslineToSnapshot(
-        _ receipt: AntigravityStatuslineSnapshot,
-        now: Date = .now
+        _ receipt: AntigravityStatuslineSnapshot
     ) -> UsageSnapshot {
         var snapshot = UsageSnapshot()
         snapshot.planName = receipt.planTier
         snapshot.email = receipt.email
         snapshot.lastRefreshed = Date(timeIntervalSince1970: receipt.receivedAt)
 
-        let current = now.timeIntervalSince1970
         var groupedBuckets: [(key: String, title: String?, inferred: Bool, items: [ModelQuota])] = []
         var groupIndexByKey: [String: Int] = [:]
 
         for bucket in receipt.quotas {
             guard bucket.isValid else { continue }
-            if let resetsAt = bucket.resetsAt, resetsAt <= current { continue }
 
             let inferredWindow = inferWindow(
                 window: bucket.window,
@@ -1059,7 +881,9 @@ final class AntigravityProvider: BuiltinUsageProvider {
         return snapshot
     }
 
-    private nonisolated static func mapQuotaGroups(_ groups: [AntigravityQuotaGroup]) -> [ModelQuota] {
+    nonisolated static func mapQuotaGroups(
+        _ groups: [AntigravityQuotaGroup], omittedFractionAt now: Date? = nil
+    ) -> [ModelQuota] {
         var quotas: [ModelQuota] = []
 
         for group in groups {
@@ -1072,6 +896,9 @@ final class AntigravityProvider: BuiltinUsageProvider {
 
                 let inferred = inferWindow(for: bucket)
                 let resetDate = bucket.resolvedResetTime.flatMap(parseISO8601)
+                    .flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+                if let now, bucket.remainingFraction == nil,
+                   !(resetDate.map { $0 > now } ?? false) { continue }
 
                 let fullLabel: String
                 if let groupName, let windowLabel = inferred.label {
@@ -1263,7 +1090,13 @@ final class AntigravityProvider: BuiltinUsageProvider {
 
 // MARK: - Localhost TLS delegate (completionHandler-based, avoids async deadlock)
 
-private final class LocalhostSessionDelegate: NSObject, URLSessionDelegate {
+private final class LocalhostSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
     func urlSession(
         _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,

@@ -8,6 +8,13 @@ struct BuiltinProviderDeck: View {
     private var palette: PopoverPalette { PopoverPalette(colorScheme) }
     private var usesRollingLimits: Bool { provider.kind == .claude || provider.kind == .codex }
 
+    private var claudeRefreshHint: String {
+        if let claude = provider as? ClaudeProvider, !claude.networkGuardEnabled {
+            return "Click Refresh to fetch Claude quota."
+        }
+        return "Click Refresh to verify your network region and fetch Claude quota."
+    }
+
     var body: some View {
         VStack(spacing: 9) {
             if let snapshot = provider.snapshot {
@@ -15,6 +22,8 @@ struct BuiltinProviderDeck: View {
                 if let report = snapshot.localUsage {
                     ProviderUsageInstrument(report: report)
                 }
+            } else if provider.kind == .claude || provider.kind == .antigravity {
+                quotaSheet(UsageSnapshot())
             } else {
                 GlassSheet {
                     if provider.isLoading {
@@ -35,32 +44,22 @@ struct BuiltinProviderDeck: View {
     private func quotaSheet(_ snapshot: UsageSnapshot) -> some View {
         let metrics = CapacityFocus.metrics(providerKind: provider.kind, snapshot: snapshot)
         let credits = snapshot.resetCredits.flatMap { $0.reportedAvailableCount > 0 ? $0 : nil }
-        let antigravity = provider as? AntigravityProvider
-        let isAntigravityStatusline = antigravity?.quotaSource == .statusline
+        let claudeEmpty = provider.kind == .claude && metrics.isEmpty
+        let antigravityEmpty = provider.kind == .antigravity && snapshot.modelQuotas.isEmpty
         return GlassSheet {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 11) {
                     accountHeader(snapshot, metrics: metrics)
-                    if usesRollingLimits {
+                    if claudeEmpty {
+                        quotaRefreshPrompt(
+                            title: "Manual refresh only",
+                            detail: provider.error ?? claudeRefreshHint,
+                            action: "Refresh"
+                        )
+                    } else if antigravityEmpty {
+                        quotaRefreshPrompt(title: "Quota unavailable", detail: provider.error, action: "Retry")
+                    } else if usesRollingLimits {
                         rollingLimits(metrics)
-                    } else if let antigravity, isAntigravityStatusline, snapshot.modelQuotas.isEmpty {
-                        antigravityStatuslineEmptyState(antigravity)
-                    } else if provider.kind == .antigravity, snapshot.modelQuotas.isEmpty, let issue = provider.error {
-                        HStack(alignment: .top, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Live quota unavailable")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(palette.inkSecondary)
-                                Text(issue)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(palette.inkTertiary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 4)
-                            if antigravity != nil {
-                                settingsPillButton(help: "Open Settings → Providers to connect Antigravity CLI statusline")
-                            }
-                        }
                     } else {
                         ProviderQuotaInstruments(kind: provider.kind, snapshot: snapshot)
                     }
@@ -73,9 +72,7 @@ struct BuiltinProviderDeck: View {
                     ResetCreditsSection(inventory: credits)
                 }
 
-                if provider.kind != .claude,
-                   !(provider.kind == .antigravity && (snapshot.modelQuotas.isEmpty || isAntigravityStatusline)),
-                   let error = provider.error {
+                if !claudeEmpty, !antigravityEmpty, let error = provider.error {
                     PopoverHairline()
                     stateRow(error, icon: "exclamationmark.triangle", warning: true)
                 }
@@ -85,7 +82,6 @@ struct BuiltinProviderDeck: View {
 
     private func accountHeader(_ snapshot: UsageSnapshot, metrics: [CapacityFocus.Metric]) -> some View {
         let claude = provider as? ClaudeProvider
-        let antigravity = provider as? AntigravityProvider
         let header = AccountHeaderPresentation.make(
             kind: provider.kind,
             rawPlan: claude?.localAccount?.planName ?? snapshot.planName,
@@ -112,25 +108,10 @@ struct BuiltinProviderDeck: View {
                     .fixedSize()
             }
 
-            statuslineWarningIndicator(claude: claude, antigravity: antigravity)
-
             Spacer(minLength: 4)
 
             runwayBadge(snapshot, metrics: metrics)
                 .fixedSize()
-        }
-    }
-
-    @ViewBuilder
-    private func statuslineWarningIndicator(claude: ClaudeProvider?, antigravity: AntigravityProvider?) -> some View {
-        if let claude, claude.dataState == .stale || claude.dataState == .invalid {
-            StatuslineDataIndicator(state: claude.dataState)
-                .help(claude.sourceMessage)
-        } else if let antigravity,
-                  antigravity.quotaSource == .statusline,
-                  antigravity.statuslineDataState == .stale || antigravity.statuslineDataState == .invalid {
-            StatuslineDataIndicator(state: antigravity.statuslineDataState)
-                .help(antigravity.statuslineSourceMessage)
         }
     }
 
@@ -184,25 +165,9 @@ struct BuiltinProviderDeck: View {
     @ViewBuilder
     private func rollingLimits(_ metrics: [CapacityFocus.Metric]) -> some View {
         if metrics.isEmpty {
-            let claude = provider as? ClaudeProvider
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(claude?.stateLabel ?? "No rolling limits reported")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.inkSecondary)
-                    if let hint = claudeStateHint(for: claude) {
-                        Text(hint)
-                            .font(.system(size: 10))
-                            .foregroundStyle(palette.inkTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 4)
-                if claude?.dataState == .notConnected || claude?.dataState == .invalid {
-                    settingsPillButton(help: "Open Settings → Providers to connect Claude Code statusline")
-                }
-            }
-            .help(claude?.sourceMessage ?? "No rolling limits reported")
+            Text("No rolling limits reported")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.inkSecondary)
         } else {
             VStack(alignment: .leading, spacing: 11) {
                 ForEach(metrics) { metric in
@@ -224,69 +189,31 @@ struct BuiltinProviderDeck: View {
         }
     }
 
-    private func antigravityStatuslineEmptyState(_ antigravity: AntigravityProvider) -> some View {
+    private func quotaRefreshPrompt(title: String, detail: String?, action: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(antigravity.statuslineStateLabel)
+                Text(provider.isLoading ? "Refreshing…" : title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.inkSecondary)
-                if let hint = antigravityStatuslineHint(for: antigravity) {
-                    Text(hint)
+                if let detail, !provider.isLoading {
+                    Text(detail)
                         .font(.system(size: 10))
                         .foregroundStyle(palette.inkTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 4)
-            if antigravity.statuslineDataState == .notConnected || antigravity.statuslineDataState == .invalid {
-                settingsPillButton(help: "Open Settings → Providers to connect Antigravity CLI statusline")
-            }
-        }
-        .help(antigravity.statuslineSourceMessage)
-    }
-
-    private func antigravityStatuslineHint(for antigravity: AntigravityProvider) -> String? {
-        switch antigravity.statuslineDataState {
-        case .notConnected:
-            return "Enable Antigravity CLI statusline in Settings → Providers."
-        case .waiting:
-            return "Quota appears after an Antigravity CLI (agy) statusLine update."
-        case .stale:
-            return "Latest local snapshot is outdated; run a turn in Antigravity CLI (agy) to refresh."
-        case .invalid:
-            return "Check Settings → Providers for local statusline details."
-        case .valid:
-            return nil
+            refreshButton(action)
         }
     }
 
-    private func settingsPillButton(help: String) -> some View {
-        SettingsLink {
-            Text("Settings")
-                .font(.system(size: 10.5, weight: .medium))
+    private func refreshButton(_ title: String) -> some View {
+        Button(title) {
+            Task { await provider.refresh(trigger: .manual) }
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .simultaneousGesture(TapGesture().onEnded {
-            SettingsWindowActivator.bringToFront()
-        })
-        .help(help)
-    }
-
-    private func claudeStateHint(for claude: ClaudeProvider?) -> String? {
-        guard let claude else { return nil }
-        switch claude.dataState {
-        case .notConnected:
-            return "Enable statusline integration in Settings → Providers."
-        case .waiting:
-            return "Quota appears after your next Claude Code response."
-        case .stale:
-            return "Latest local snapshot is outdated; send a message in Claude Code to refresh."
-        case .invalid:
-            return "Check Settings → Providers for local statusline details."
-        case .valid:
-            return nil
-        }
+        .disabled(provider.isLoading)
     }
 
     private func stateRow(_ text: String, icon: String? = nil, warning: Bool = false, loading: Bool = false) -> some View {
@@ -302,18 +229,13 @@ struct BuiltinProviderDeck: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if !loading {
-                HStack(spacing: 8) {
-                    if let antigravity = provider as? AntigravityProvider, antigravity.quotaSource == .none {
-                        settingsPillButton(help: "Open Settings → Providers to connect Antigravity CLI statusline")
-                    }
-                    Button("Retry") {
-                        Task { await provider.refresh(trigger: .manual) }
-                    }
-                    .buttonStyle(.plain)
-                    .fontWeight(.medium)
-                    .foregroundStyle(palette.inkPrimary)
-                    .disabled(provider.isLoading)
+                Button("Retry") {
+                    Task { await provider.refresh(trigger: .manual) }
                 }
+                .buttonStyle(.plain)
+                .fontWeight(.medium)
+                .foregroundStyle(palette.inkPrimary)
+                .disabled(provider.isLoading)
             }
         }
         .font(.system(size: 11))
