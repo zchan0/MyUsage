@@ -246,10 +246,8 @@ struct ClaudeOAuthClient: Sendable {
         for value in fields["limits"] as? [Any] ?? [] {
             guard let row = value as? [String: Any], row["kind"] as? String == "weekly_scoped",
                   let scope = row["scope"] as? [String: Any] else { continue }
-            if let active = row["is_active"], !(active is NSNull) {
-                guard let flag = active as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
-                      flag.boolValue else { continue }
-            }
+            // `is_active` only marks the server's single headline pick across `limits[]`;
+            // non-headline scoped rows carry `is_active: false` and are still real quotas.
             let isModel = scope["model"] != nil && !(scope["model"] is NSNull)
             let rawScope = scope[isModel ? "model" : "surface"]
             let details = rawScope as? [String: Any]

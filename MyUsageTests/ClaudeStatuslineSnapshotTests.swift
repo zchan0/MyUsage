@@ -40,8 +40,7 @@ struct ClaudeStatuslineSnapshotTests {
                      "scope":{"model":{"display_name":"Opus","id":"OPUS_custom","extra":"ignore-me"}}},
                     {"kind":"weekly_scoped","is_active":null,"percent":0,"scope":{"model":{"display_name":"Custom"}}},
                     {"kind":"weekly_scoped","percent":10,"scope":{"model":{"display_name":"FABLE"}}},
-                    {"kind":"weekly_scoped","percent":10,"is_active":1,"scope":{"model":{"display_name":"Numeric"}}},
-                    {"kind":"weekly_scoped","percent":10,"is_active":false,"scope":{"model":{"display_name":"Inactive"}}}],
+                    {"kind":"weekly_scoped","percent":14,"is_active":false,"scope":{"model":{"display_name":"NonHeadline"}}}],
           "seven_day_opus":{"percent":52},"seven_day_haiku":{"used_percentage":45,"resets_at":1800003600}},
          "limits":[{"kind":"weekly_scoped","utilization":32,"resets_at":"2027-01-01T00:00:00.125Z",
                     "scope":{"model":{"display_name":"Sonnet"}}}]}
@@ -52,6 +51,7 @@ struct ClaudeStatuslineSnapshotTests {
             .init(id: "fable", label: "Fable", usedPercentage: 0, resetsAt: nil),
             .init(id: "opus-custom", label: "Opus", usedPercentage: 90, resetsAt: 1_800_003_600),
             .init(id: "custom", label: "Custom", usedPercentage: 0, resetsAt: nil),
+            .init(id: "nonheadline", label: "NonHeadline", usedPercentage: 14, resetsAt: nil),
             .init(id: "sonnet", label: "Sonnet", usedPercentage: 32, resetsAt: 1_798_761_600.125),
             .init(id: "haiku", label: "Haiku", usedPercentage: 45, resetsAt: 1_800_003_600)
         ])

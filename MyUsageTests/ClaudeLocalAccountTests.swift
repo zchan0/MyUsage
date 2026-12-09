@@ -101,9 +101,7 @@ struct ClaudeLocalAccountTests {
          "cachedUsageUtilization":{"accountUuid":"synthetic-account","fetchedAtMs":1800000000000,"utilization":{
            "limits":[false,
              {"kind":"weekly_scoped","percent":false,"scope":{"model":{"display_name":"Malformed"}}},
-             {"kind":"weekly_scoped","is_active":1,"percent":10,"scope":{"model":{"display_name":"Not Boolean"}}},
-             {"kind":"weekly_scoped","is_active":false,"percent":10,"scope":{"model":{"display_name":"Inactive"}}},
-             {"kind":"weekly_scoped","is_active":null,"percent":84,"resets_at":1800000060000,
+             {"kind":"weekly_scoped","is_active":false,"percent":84,"resets_at":1800000060000,
                "scope":{"model":{"display_name":" Fable ","id":"FABLE/v1"}}},
              {"kind":"weekly_scoped","percent":10,"scope":{"model":{"display_name":"fable"}}}],
            "seven_day_fable":{"utilization":2},

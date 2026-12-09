@@ -155,6 +155,31 @@ struct ClaudeOAuthClientTests {
         #expect(snapshot.planName == "Pro")
     }
 
+    @Test func keepsNonHeadlineWeeklyScopedModelLimitsWhenIsActiveIsFalse() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let data = Data("""
+        {"five_hour":{"utilization":38,"resets_at":"2026-12-08T15:00:00.384517+00:00"},
+         "seven_day":{"utilization":6,"resets_at":"2026-12-11T20:00:00.384541+00:00"},
+         "limits":[
+           {"kind":"session","group":"session","percent":38,"severity":"normal",
+            "resets_at":"2026-12-08T15:00:00.384517+00:00","scope":null,"is_active":true},
+           {"kind":"weekly_all","group":"weekly","percent":6,"severity":"normal",
+            "resets_at":"2026-12-11T20:00:00.384541+00:00","scope":null,"is_active":false},
+           {"kind":"weekly_scoped","group":"weekly","percent":14,"severity":"normal",
+            "resets_at":"2026-12-11T20:00:00.384541+00:00",
+            "scope":{"model":{"display_name":"Fable"}},"is_active":false}
+         ]}
+        """.utf8)
+        let snapshot = try ClaudeOAuthClient.decodeUsage(data, planName: "Pro", now: now)
+        let fable = try #require(snapshot.weeklyByModel.first)
+        #expect(snapshot.weeklyByModel.count == 1)
+        #expect(fable.id == "fable")
+        #expect(fable.label == "Fable")
+        #expect(fable.percent == 14)
+        #expect(fable.scope == .model)
+        #expect(fable.resetsAt != nil)
+    }
+
     @Test func rateLimitEscalatesCapsAndResets() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var gate = ClaudeOAuthRateLimitGate()

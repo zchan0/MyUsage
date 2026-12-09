@@ -144,7 +144,7 @@ struct ClaudeLocalCachedLimits: Sendable, Equatable {
         let limit: ModelLimit?
         private enum CodingKeys: String, CodingKey {
             case kind, scope, percent
-            case isActive = "is_active", resetsAt = "resets_at"
+            case resetsAt = "resets_at"
         }
 
         private struct Scope: Decodable {
@@ -166,7 +166,8 @@ struct ClaudeLocalCachedLimits: Sendable, Equatable {
         private static func decodeLimit(from decoder: Decoder) throws -> ModelLimit? {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             guard try fields.decode(String.self, forKey: .kind) == "weekly_scoped" else { return nil }
-            if try fields.decodeIfPresent(Bool.self, forKey: .isActive) == false { return nil }
+            // `is_active` only marks the server's single headline pick across `limits[]`;
+            // non-headline scoped rows carry `is_active: false` and are still real quotas.
             let model = try fields.decode(Scope.self, forKey: .scope).model
             let percent = try fields.decode(Double.self, forKey: .percent)
             let reset = try fields.decodeIfPresent(ResetTimestamp.self, forKey: .resetsAt)

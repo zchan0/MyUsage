@@ -183,10 +183,8 @@ struct ClaudeStatuslineSnapshot: Codable, Sendable, Equatable {
             guard let row = raw as? [String: Any], row["kind"] as? String == "weekly_scoped",
                   let scope = row["scope"] as? [String: Any], let model = scope["model"] as? [String: Any],
                   let label = model["display_name"] as? String else { return nil }
-            if let active = row["is_active"], !(active is NSNull) {
-                guard let flag = active as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
-                      flag.boolValue else { return nil }
-            }
+            // `is_active` only marks the server's single headline pick across `limits[]`;
+            // non-headline scoped rows carry `is_active: false` and are still real quotas.
             return limit(row, label: label, id: model["id"] as? String,
                          percentKeys: ["percent", "used_percentage", "utilization"])
         }
