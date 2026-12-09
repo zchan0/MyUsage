@@ -6,6 +6,24 @@ All notable changes are listed here. Each release section is bilingual
 The English half of each section is what GitHub's Release page shows;
 the 中文 half lives here only.
 
+## v0.23.1 — 2026-12-09
+
+### Fixed
+- **Show non-headline Claude model-scoped weekly quotas (such as Fable).**
+  Anthropic's `/api/oauth/usage` `limits[]` array uses `is_active: true` solely
+  to mark the single headline row, while all other active rows carry
+  `is_active: false`. `ClaudeOAuthClient`, `ClaudeStatuslineSnapshot`, and
+  `ClaudeLocalCachedLimits` no longer drop `weekly_scoped` rows when
+  `is_active` is `false`, restoring `Fable only` runway bars, menu-bar worst
+  usage, and limit notifications whenever another window is the headline pick.
+
+### 中文
+
+- **修复 Claude 模型级周限额（如 Fable）被过滤不展示的问题**：Anthropic
+  `/api/oauth/usage` 返回的 `limits[]` 中，`is_active: true` 仅标记服务端选出的单个主展示项，其余有效限额均带有
+  `is_active: false`。现已在 `ClaudeOAuthClient`、`ClaudeStatuslineSnapshot` 与
+  `ClaudeLocalCachedLimits` 中移除对 `is_active == false` 的误过滤，使 `Fable only` 进度条、菜单栏最紧额度及限额提醒在非主展示项时也能正常显示。
+
 ## v0.23.0 — 2026-12-08
 
 ### Added
